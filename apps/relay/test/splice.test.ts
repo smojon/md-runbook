@@ -71,4 +71,21 @@ describe('splice: WebSocket end', () => {
       stop();
     }
   });
+
+  it('gives a peer that data went to since its last pong the stall limit, then cuts it', async () => {
+    const { server, stop } = await pair(false);
+    const w = watch();
+    const end = wsEnd(server, labels, 50, 400);
+    end.start(w.on);
+    try {
+      end.write(Buffer.from('x'), () => undefined);
+      await sleep(250);
+      assert.deepEqual(w.events, [], 'its ping may wait behind that data');
+      await sleep(400);
+      assert.equal(w.events[0], 'failed no pong');
+    } finally {
+      end.end('cut');
+      stop();
+    }
+  });
 });

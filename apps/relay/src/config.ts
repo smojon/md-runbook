@@ -63,6 +63,8 @@ export interface RelayConfig {
   relayId?: string;
   /** How long a client waits for the connector's data socket (tests shorten it). */
   acceptTimeoutMs?: number;
+  /** How long a peer may show no sign of life while data waits for it (tests shorten it; splice.ts stallLimit). */
+  stallMs?: number;
 }
 
 const list = (v: string | undefined): string[] =>

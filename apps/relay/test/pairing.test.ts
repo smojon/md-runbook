@@ -853,9 +853,81 @@ describe('relay pairing', () => {
     }
   });
 
+  it('keeps a slow but steady reader whose pongs wait behind its data (review)', async () => {
+    const logs: LogEvent[] = [];
+    // Pings every 100 ms; the reader takes 16 KiB per 50 ms, so a ping waits seconds behind the
+    // queue (1 MiB at the relay, the kernel's buffers too). It answers each ping it reads.
+    const { relay, url, port } = await startRelay({ pingIntervalMs: 100, stallMs: 5000 }, logs);
+    try {
+      const conn = asFake(await connector(url, 'prod', CONN, { mode: 'manual' }));
+      const sock = connectTcp(port, '127.0.0.1');
+      sock.on('error', () => undefined);
+      let closedByRelay = false;
+      sock.on('close', () => (closedByRelay = true));
+      sock.write(
+        `GET /v1/connect?name=prod HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: ${SUBPROTOCOL}, token.${CLIENT}\r\n\r\n`,
+      );
+      sock.pause();
+      const s = await conn.session();
+      const d = await acceptData(url, s.id, CONN);
+      assert.ok(isWs(d));
+      // The connector keeps 2 MiB ahead, as sshd's output would.
+      const chunk = Buffer.alloc(32 << 10, 7);
+      const pump = setInterval(() => {
+        while (d.readyState === WebSocket.OPEN && d.bufferedAmount < 2 << 20) d.send(chunk);
+      }, 20);
+      let buf = Buffer.alloc(0);
+      let header = false;
+      let got = 0;
+      const reader = setInterval(() => {
+        const b = (sock.read(Math.min(16 << 10, sock.readableLength || 16 << 10)) as Buffer | null) ?? (sock.read() as Buffer | null);
+        if (!b) return;
+        buf = Buffer.concat([buf, b]);
+        if (!header) {
+          const i = buf.indexOf('\r\n\r\n');
+          if (i < 0) return;
+          buf = buf.subarray(i + 4);
+          header = true;
+        }
+        // Server frames, unmasked: answer pings with masked pongs (mask 0 keeps the payload).
+        for (;;) {
+          if (buf.length < 2) break;
+          let len = buf[1]! & 0x7f;
+          let off = 2;
+          if (len === 126) {
+            if (buf.length < 4) break;
+            len = buf.readUInt16BE(2);
+            off = 4;
+          } else if (len === 127) {
+            if (buf.length < 10) break;
+            len = Number(buf.readBigUInt64BE(2));
+            off = 10;
+          }
+          if (buf.length < off + len) break;
+          const op = buf[0]! & 0x0f;
+          const payload = buf.subarray(off, off + len);
+          if (op === 0x9) sock.write(Buffer.concat([Buffer.from([0x8a, 0x80 | payload.length, 0, 0, 0, 0]), payload]));
+          else if (op === 0x2) got += len;
+          buf = buf.subarray(off + len);
+        }
+      }, 50);
+      await sleep(2500);
+      clearInterval(pump);
+      clearInterval(reader);
+      assert.ok(got > 0, 'it read');
+      assert.equal(closedByRelay, false, JSON.stringify(logs.filter((l) => l.event === 'close')));
+      assert.equal(relay.open(), 1, JSON.stringify(logs.filter((l) => l.event === 'close')));
+      sock.destroy();
+      conn.ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
   it('ends a session whose reader takes nothing, whatever pongs it sends (review)', async () => {
     const logs: LogEvent[] = [];
-    const { relay, url } = await startRelay({ pingIntervalMs: 100 }, logs);
+    const { relay, url } = await startRelay({ pingIntervalMs: 100, stallMs: 500 }, logs);
     try {
       const conn = asFake(await connector(url, 'prod', CONN, { mode: 'manual' }));
       const pendingClient = held(url, 'prod');

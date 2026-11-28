@@ -99,7 +99,9 @@ The new endpoints accept a request with no Origin, with the relay's own, or with
 
 - The relay pings every socket each `RELAY_PING_SECONDS`: client, control and data. A missed
   pong cuts that socket.
-- A reader that takes nothing for two ping intervals, with 1 MiB waiting, ends the session:
+- Unless data went to it since its last answered ping: the ping may wait behind that data.
+  Then a pong or progress (its queue drains) must come within two intervals, at least 30 s.
+- A reader that takes nothing for two ping intervals (at least 30 s), with 1 MiB waiting, ends the session:
   `slow reader`. Pongs don't save it: a peer may send them unasked (RFC 6455 section 5.5.3).
 - A socket paused for backpressure isn't judged on pongs: they wait unread. After the pause it gets
   a full interval.

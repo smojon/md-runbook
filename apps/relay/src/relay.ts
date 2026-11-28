@@ -26,7 +26,7 @@ import { lookup as dnsLookup } from 'node:dns';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { NAME, RelayConfig } from './config';
-import { Splice, WsLabels, closeSoon, splice, tcpEnd, wsEnd } from './splice';
+import { Splice, WsLabels, closeSoon, splice, stallLimit, tcpEnd, wsEnd } from './splice';
 
 export const PROTOCOL = 1;
 export const SUBPROTOCOL = 'mdrb-relay.v1';
@@ -247,6 +247,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
   const maxPerName = config.maxPerName ?? 32;
   const maxConnectorsPerName = config.maxConnectorsPerName ?? 2;
   const acceptTimeoutMs = config.acceptTimeoutMs ?? ACCEPT_TIMEOUT_MS;
+  const stallMs = config.stallMs ?? stallLimit(config.pingIntervalMs);
   const pingSeconds = Math.max(1, Math.round(config.pingIntervalMs / 1000));
 
   const entries: TokenEntry[] = [
@@ -490,7 +491,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       });
     const tcp = connect({ host, port: Number(target.slice(at + 1)), timeout: config.connectTimeoutMs, ...(publicOnly ? { lookup } : {}) });
     add(perClient, key, 1);
-    const session = splice(wsEnd(ws, CLIENT_LABELS, config.pingIntervalMs), tcpEnd(tcp), {
+    const session = splice(wsEnd(ws, CLIENT_LABELS, config.pingIntervalMs, stallMs), tcpEnd(tcp), {
       maxSessionMs: config.maxSessionMs,
       onEnd: (why, up, down) => {
         sessions.delete(session);
@@ -738,7 +739,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
   function pair(cws: WebSocket, dws: WebSocket, p: Pending, connector: string): void {
     const started = Date.now();
     const at = { client: p.client, token: p.token, name: p.name, session: short(p.id), connector };
-    const session = splice(wsEnd(cws, CLIENT_LABELS, config.pingIntervalMs), wsEnd(dws, CONNECTOR_LABELS, config.pingIntervalMs), {
+    const session = splice(wsEnd(cws, CLIENT_LABELS, config.pingIntervalMs, stallMs), wsEnd(dws, CONNECTOR_LABELS, config.pingIntervalMs, stallMs), {
       maxSessionMs: config.maxSessionMs,
       onEnd: (why, up, down) => {
         sessions.delete(session);

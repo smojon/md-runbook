@@ -163,7 +163,8 @@ Make a connector token with `printf 'mdrbc-%s\n' "$(openssl rand -hex 32)"`.
 - New sessions go to the oldest connector of a name. A second one logs `connector-duplicate`.
 - A connector that leaves a session unanswered for 3 s is pinged, and dropped without a pong.
   Its waiting sessions go to the next connector of the name. One that answers keeps them.
-- A client that reads nothing for two ping intervals, with 1 MiB waiting, is cut: `slow reader`.
+- A client that reads nothing for two ping intervals (at least 30 s), with 1 MiB waiting, is cut:
+  `slow reader`.
 - Connectors count per name, not per address: a cluster's connectors may share one address.
 
 A client waits at most 10 s for the connector. It gets an HTTP answer before any SSH byte:
@@ -231,7 +232,7 @@ line and restart the relay.
 | `RELAY_FAIL_WINDOW_SECONDS` | `600` | The window for failed token checks, 0 or more. 0: failed checks are not counted. |
 | `RELAY_TRUST_PROXY` | off | `1`: the client address is the last `X-Forwarded-For` entry. Only behind your own proxy. |
 | `RELAY_CONNECT_TIMEOUT_SECONDS` | `10` | Time to reach an SSH server, 0 to 2147483. 0: the system's own timeout. |
-| `RELAY_PING_SECONDS` | `30` | Ping interval, 1 to 2147483. A browser that misses one ping is disconnected at once. |
+| `RELAY_PING_SECONDS` | `30` | Ping interval, 1 to 2147483. A browser that misses one ping is disconnected at once. One whose ping waits behind data sent to it gets two intervals, at least 30 s, to show it still reads. |
 | `RELAY_MAX_SESSION_SECONDS` | `86400` | A session's longest life, 60 to 2147483. The next cell opens a new session, and the app warns that earlier folders and variables are gone. |
 
 A setting that is not a whole number, or is out of range, stops the relay at start. The ranges

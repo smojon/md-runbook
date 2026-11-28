@@ -64,10 +64,25 @@ export interface WsLabels {
 }
 
 /**
- * A WebSocket end. Binary frames are the data; a text frame ends the session. It pings its peer
- * every `pingIntervalMs`: a peer that misses a pong is cut (dead laptops, lost networks).
+ * How long a peer may show no sign of life while data waits for it: two ping intervals, at
+ * least 30 s. Its pongs and the relay's progress lag behind what is queued for it (up to
+ * HIGH_WATER and the kernel's buffers, several MiB). Windows completes sends in bursts: a reader at
+ * 320 KiB/s on loopback showed none for 3 s (review probe, 2026-11-28).
  */
-export function wsEnd(ws: WebSocket, labels: WsLabels, pingIntervalMs: number): End {
+export const stallLimit = (pingIntervalMs: number): number => Math.max(2 * pingIntervalMs, 30_000);
+
+/**
+ * A WebSocket end. Binary frames are the data; a text frame ends the session.
+ *
+ * It pings its peer every `pingIntervalMs`. Signs of life: a pong, or progress (a frame left
+ * while more waited behind it, so the kernel had room, so the peer read).
+ * - A missed pong cuts the peer (dead laptops, lost networks), unless data went to it since its
+ *   last pong: the ping may wait behind that data. It then gets `stallMs` from its last sign.
+ * - A queue at HIGH_WATER with no room for `stallMs` ends the session, pongs or not: a peer may
+ *   send pongs unasked (RFC 6455 section 5.5.3) and never read.
+ * - While the splice has paused it, its pongs wait unread: no pong judgement then.
+ */
+export function wsEnd(ws: WebSocket, labels: WsLabels, pingIntervalMs: number, stallMs = stallLimit(pingIntervalMs)): End {
   let waiting = false;
   let ping: NodeJS.Timeout | undefined;
   // Paused by the splice for backpressure: the relay doesn't read it, so can't see its pongs.
@@ -75,9 +90,24 @@ export function wsEnd(ws: WebSocket, labels: WsLabels, pingIntervalMs: number): 
   let alive = true;
   // Since when the queue towards it has stayed at HIGH_WATER or more (0: below).
   let stalled = 0;
+  let lastSign = Date.now();
+  let lastWrite = 0;
+  // Pings carry their number; a pong echoes it (RFC 6455 section 5.5.3). `confirmed`: when the
+  // newest answered ping was sent. What was written before it has arrived; what came after may
+  // still be ahead of the next ping.
+  let confirmed = lastSign;
+  let seq = 0;
+  const sent = new Map<number, number>();
   return {
     write(b, room) {
+      lastWrite = Date.now();
       ws.send(b, () => {
+        // With nothing left behind it, a frame may only have gone into the kernel's buffer: that
+        // says nothing of the peer.
+        if (ws.bufferedAmount > 0) {
+          alive = true;
+          lastSign = Date.now();
+        }
         if (waiting && ws.bufferedAmount < HIGH_WATER) {
           waiting = false;
           stalled = 0;
@@ -105,16 +135,30 @@ export function wsEnd(ws: WebSocket, labels: WsLabels, pingIntervalMs: number): 
       // went without a close frame, RFC 6455 section 7.4.1), is not: the other side gets 1011.
       ws.on('close', (code: number) => (NORMAL_CLOSE.has(code) ? on.closed(labels.closed) : on.failed(`${labels.closed} ${code}`)));
       ws.on('error', () => on.failed(labels.error));
-      ws.on('pong', () => (alive = true));
+      ws.on('pong', (data: Buffer) => {
+        alive = true;
+        lastSign = Date.now();
+        const at = data.length === 4 ? sent.get(data.readUInt32BE(0)) : undefined;
+        if (at === undefined) return;
+        confirmed = Math.max(confirmed, at);
+        for (const [n, t] of sent) if (t <= at) sent.delete(n);
+      });
       ping = setInterval(() => {
-        // The reader is judged, not its pongs: a peer may send pongs unasked (RFC 6455 section
-        // 5.5.3) and never read, holding a session and a full queue for its whole lifetime.
-        if (waiting && Date.now() - stalled > 2 * pingIntervalMs) return on.failed(labels.slow, true);
-        // While paused it isn't judged on pongs: a slow reader on the other side isn't its fault.
+        const now = Date.now();
+        if (waiting && now - stalled > stallMs) return on.failed(labels.slow, true);
         if (held) return;
-        if (!alive) return on.failed(labels.pong, true);
+        if (!alive) {
+          const behindData = lastWrite >= confirmed;
+          if (!behindData || now - lastSign > stallMs) return on.failed(labels.pong, true);
+        }
         alive = false;
-        ws.ping();
+        seq = (seq + 1) >>> 0;
+        sent.set(seq, now);
+        // Unanswered ones are kept a while only (a dead peer answers none).
+        for (const n of sent.keys()) if (sent.size > 64) sent.delete(n);
+        const id = Buffer.alloc(4);
+        id.writeUInt32BE(seq);
+        ws.ping(id);
       }, pingIntervalMs);
       ping.unref();
     },
