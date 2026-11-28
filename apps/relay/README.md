@@ -126,7 +126,10 @@ staging  mdrbc-another-one-for-staging-replace-me    198.51.100.7
 - A connector token registers only its own name, and only from its ranges.
 - Ranges are optional, but give them: a stolen token then works from nowhere else. The relay
   warns at each start about a line without them.
-- A connector token must start with `mdrbc-`. No other token may.
+- A connector token must start with `mdrbc-`, then hold at least 32 more characters. No other
+  token may start so.
+- At an address locked out for failed tokens, a valid connector token from its ranges still
+  registers. Past ten times `RELAY_MAX_FAILURES` failures in the window, it doesn't either.
 - A name: lowercase letters, digits and `-`, up to 63 characters, not starting with `-`.
 - A name may have several lines, for example to rotate its token.
 

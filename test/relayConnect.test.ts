@@ -274,6 +274,7 @@ describe('connectRelay', () => {
       [503, "HTTP 503 (ops host prod-eu: its connector can't reach sshd)", 'x-md-runbook-reason: sshd\r\n'],
       [503, 'HTTP 503 (ops host prod-eu: its connector went away)', 'x-md-runbook-reason: connector-gone\r\n'],
       [503, 'HTTP 503 (ops host prod-eu: its connector refused the session)', 'x-md-runbook-reason: refused\r\n'],
+      [503, 'HTTP 503 (the relay is stopping (a restart or an update): try again shortly)', 'x-md-runbook-reason: stopping\r\n'],
       // Anything else is not printed: the default words.
       [503, 'HTTP 503 (ops host prod-eu not connected to this relay)', 'x-md-runbook-reason: <script>constructor\r\n'],
       [503, 'HTTP 503 (ops host prod-eu not connected to this relay)', 'x-md-runbook-reason: constructor\r\n'],

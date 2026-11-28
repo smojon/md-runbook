@@ -104,6 +104,8 @@ const TOKEN_CHARS = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 export const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Connector tokens start with this, and no other token may: a token in the wrong place shows. */
 export const CONNECTOR_PREFIX = 'mdrbc-';
+/** Characters a connector token holds after its prefix, at least. */
+export const CONNECTOR_MIN_RANDOM = 32;
 
 /**
  * A field of a file line as an error message may show it: never one that may be a token (24
@@ -156,6 +158,10 @@ function readConnectors(path: string): ConnectorEntry[] {
     // A line starting with # is a comment here: such a token would vanish without a word.
     if (token.startsWith('#')) throw new Error(`${at}: the token must not start with # (in these files # starts a comment)`);
     if (!token.startsWith(CONNECTOR_PREFIX)) throw new Error(`${at}: a connector token must start with ${CONNECTOR_PREFIX}`);
+    // A floor on its randomness: a connector token may be guessed from a locked address too, up to
+    // the connector ceiling (relay.ts). 32 characters after the prefix: 128 bits as hex.
+    if (token.length - CONNECTOR_PREFIX.length < CONNECTOR_MIN_RANDOM)
+      throw new Error(`${at}: a connector token needs at least ${CONNECTOR_MIN_RANDOM} characters after ${CONNECTOR_PREFIX} (printf 'mdrbc-%s\\n' "$(openssl rand -hex 32)")`);
     const sources = list(ranges).map((r) => {
       const range = parseRange(r);
       if (!range) throw new Error(`${at}: ${shown(r, 3)} is not an address or a range such as 203.0.113.0/24`);

@@ -175,6 +175,8 @@ Storage:
 - One failure map for all endpoints, keyed as in v1. An IPv6 /64 counts as one client.
 - A valid connector token from its ranges passes the lockout. The cluster's egress address is
   shared: a neighbour's failures mustn't lock the ops host out. Its own failures still count.
+- Failures at a locked address count on. Past ten times `RELAY_MAX_FAILURES`, no token passes:
+  a brute force gets nowhere. A connector token holds 32 characters or more after `mdrbc-`.
 - `RELAY_MAX_PER_CLIENT` and `RELAY_MAX_CONNECTIONS` count client sessions, held ones too.
 - `RELAY_MAX_PER_NAME` caps client sessions per name, 32 by default.
 - Control sockets count per name, not per address: a cluster's connectors may share one.

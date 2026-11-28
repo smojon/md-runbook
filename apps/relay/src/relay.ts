@@ -42,10 +42,10 @@ export const MAX_CONTROL_FRAME = 4096;
 /**
  * The header a 503 to a client carries: why, as one fixed word, never data of the relay's own.
  * no-connector, connector-gone, busy (the connector is at its session limit), sshd (it can't
- * reach sshd), refused (another reason).
+ * reach sshd), refused (another reason), stopping (the relay is shutting down).
  */
 export const REASON_HEADER = 'x-md-runbook-reason';
-export type RefusalReason = 'no-connector' | 'connector-gone' | 'busy' | 'sshd' | 'refused';
+export type RefusalReason = 'no-connector' | 'connector-gone' | 'busy' | 'sshd' | 'refused' | 'stopping';
 /** How long a client waits for the connector's data socket. */
 export const ACCEPT_TIMEOUT_MS = 10_000;
 /**
@@ -54,6 +54,12 @@ export const ACCEPT_TIMEOUT_MS = 10_000;
  * still has the rest of the timeout (4 s of 10).
  */
 const PROBE_SHARE = 0.3;
+/**
+ * A locked address may still register a connector with a valid token (M2), but only up to this
+ * many times RELAY_MAX_FAILURES failures in the window: beyond, a brute force, even the right
+ * token gets 429. Failures at a locked address keep counting, up to this ceiling.
+ */
+const CONNECTOR_FAILURE_FACTOR = 10;
 /** Client addresses whose failed token checks are remembered at most (the oldest go first). */
 const MAX_FAILURE_CLIENTS = 10_000;
 /** How long a refused client may take to read the refusal before its socket is closed anyway. */
@@ -322,7 +328,8 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
         failures.delete(oldest);
       }
     }
-    failures.set(key, [...(failures.get(key) ?? []), now]);
+    // At most the connector ceiling per address: the list stays bounded under a brute force.
+    failures.set(key, [...(failures.get(key) ?? []), now].slice(-config.maxFailures * CONNECTOR_FAILURE_FACTOR));
   };
   const failedRecently = (key: string, now: number): number => {
     const list = (failures.get(key) ?? []).filter((t) => now - t < config.failWindowMs);
@@ -445,9 +452,12 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     if (!url) return refuse(400, 'url');
     const endpoint = Object.hasOwn(endpoints, url.pathname) ? endpoints[url.pathname] : undefined;
     if (!endpoint) return refuse(404, 'path');
-    const locked = failedRecently(key, now) >= config.maxFailures;
+    const failed = failedRecently(key, now);
+    const locked = failed >= config.maxFailures;
     const connectorSide = endpoint === 'control' || endpoint === 'accept';
     if (locked && !connectorSide) return refuse(429, 'too many failed tokens');
+    // Past the connector ceiling: no token is even compared (review of the M2 fix).
+    if (failed >= config.maxFailures * CONNECTOR_FAILURE_FACTOR) return refuse(429, 'too many failed tokens');
     const origin = req.headers.origin;
     // /v1/ssh keeps its rule (any origin while RELAY_ORIGINS is empty); pairing's are stricter.
     if (endpoint === 'ssh' ? config.origins.length > 0 && !(origin && config.origins.includes(origin)) : !pairOriginOk(req))
@@ -461,7 +471,11 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     // A cluster's connectors share its egress address with everything else there: a neighbour's
     // failed tokens must not lock the ops host out (threat-model review of option B, M2). Only a
     // valid connector token, from its own ranges, passes the lockout; anything else gets the 429.
-    if (locked && !(entry?.kind === 'connector' && sourceOk(entry, client))) return refuse(429, 'too many failed tokens');
+    if (locked && !(entry?.kind === 'connector' && sourceOk(entry, client))) {
+      // Still a failed check: guesses from a locked address count towards the ceiling.
+      recordFailure(key, now);
+      return refuse(429, 'too many failed tokens');
+    }
     if (entry === undefined) {
       recordFailure(key, now);
       return refuse(401, 'token');
@@ -744,7 +758,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       // ws answered the connector itself, or its socket had ended.
       release();
       log({ event: 'refused', mode: 'pair', client: p.client, why: 'data socket', status: 503, token: p.token, name: p.name, session: short(p.id) });
-      return refuseSocket(client, 503);
+      return refuseSocket(client, 503, { [REASON_HEADER]: 'connector-gone' });
     }
     client.removeListener('error', destroySocket);
     const cws = upgradeNow(wss, p.req, client, Buffer.concat([p.head, ...p.early]));
@@ -785,7 +799,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       new Promise<void>((resolve) => {
         clearInterval(sweep);
         for (const session of sessions) session.stop('shutdown');
-        for (const p of [...pending.values()]) fail(p, 503, 'relay stopping');
+        for (const p of [...pending.values()]) fail(p, 503, 'relay stopping', 'stopping');
         for (const list of [...connectors.values()]) for (const c of list) c.shutdown();
         wss.close();
         controlWss.close();

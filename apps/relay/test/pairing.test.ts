@@ -13,9 +13,9 @@ import { HIGH_WATER } from '../src/splice';
 
 const V1 = 'a-v1-token-of-at-least-24-chars';
 const CLIENT = 'a-client-token-of-at-least-24-chars';
-const CONN = 'mdrbc-a-connector-token-for-prod';
-const CONN_B = 'mdrbc-a-second-token-for-prod-too';
-const CONN_EDGE = 'mdrbc-a-connector-token-for-edge';
+const CONN = 'mdrbc-a-connector-token-for-prod-0123456789ab';
+const CONN_B = 'mdrbc-a-second-token-for-prod-too-0123456789';
+const CONN_EDGE = 'mdrbc-a-connector-token-for-edge-0123456789ab';
 const SECRETS = [V1, CLIENT, CONN, CONN_B, CONN_EDGE];
 
 type Msg = Record<string, unknown>;
@@ -369,6 +369,33 @@ describe('relay pairing', () => {
       assert.equal(await connector(ranged.url, 'prod', CONN, { from: '198.51.100.1' }), 429);
     } finally {
       await ranged.relay.close();
+    }
+  });
+
+  it('a locked address that keeps guessing loses the connector exception too (review of the M2 fix)', async () => {
+    const { relay, url } = await startRelay({ maxFailures: 2 });
+    try {
+      const from = '198.51.100.9';
+      const guess = (n: number): Promise<Fake | number> => connector(url, 'prod', `mdrbc-guess-${n}-0123456789abcdef0123456789`, { from });
+      assert.equal(await client(url, 'prod', { token: CONN, from }), 401);
+      assert.equal(await client(url, 'prod', { token: CONN, from }), 401);
+      // Locked: guesses get 429, and still count.
+      for (let i = 0; i < 17; i++) assert.equal(await guess(i), 429, `guess ${i}`);
+      // 19 failures, under the ceiling (10 x 2): the right token still passes.
+      const ok = asFake(await connector(url, 'prod', CONN, { from, mode: 'manual' }));
+      ok.ws.close();
+      assert.equal(await guess(17), 429);
+      // 20: the ceiling. Not even the right token now, on either connector endpoint.
+      assert.equal(await connector(url, 'prod', CONN, { from }), 429);
+      assert.equal(await acceptData(url, 'x', CONN, { from }), 429);
+      // The list per address stays bounded at the ceiling.
+      for (let i = 0; i < 30; i++) assert.equal(await guess(100 + i), 429);
+      assert.equal(relay.failureClients(), 1);
+      // Another address is untouched.
+      const other = asFake(await connector(url, 'prod', CONN, { from: '198.51.100.10', mode: 'manual' }));
+      other.ws.close();
+    } finally {
+      await relay.close();
     }
   });
 
@@ -820,6 +847,7 @@ describe('relay pairing', () => {
     await conn.session();
     await relay.close();
     assert.equal(await waiting, 503);
+    assert.equal(refusedHeaders[REASON_HEADER], 'stopping');
     assert.equal(await conn.closed, 1001);
   });
 
@@ -1187,6 +1215,16 @@ describe('pairing settings', () => {
     assert.ok(loadConfig({ RELAY_TOKEN: `#${V1}`, RELAY_TARGETS: 'a:22' }));
     assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('h1', `prod mdrbc-x\nedge #${CONN}\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }), /line 1: the token must be at least 24/);
     assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('h2', `edge #${CONN}\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }), /line 1: the token must not start with #/);
+  });
+
+  it('a connector token holds at least 32 characters after mdrbc- (review of the M2 fix)', () => {
+    let message = '';
+    assert.throws(
+      () => loadConfig({ RELAY_CONNECTORS_FILE: file('e1', 'prod mdrbc-0123456789abcdef0123456789abcde\n'), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }),
+      (e: Error) => ((message = e.message), /line 1: a connector token needs at least 32 characters after mdrbc- .*openssl rand -hex 32/.test(e.message)),
+    );
+    assert.ok(!message.includes('0123456789abcdef0123456789abcde'), message);
+    assert.ok(loadConfig({ RELAY_CONNECTORS_FILE: file('e2', `prod mdrbc-${'0'.repeat(32)}\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }));
   });
 
   it('connector tokens start with mdrbc-, and no other token does', () => {

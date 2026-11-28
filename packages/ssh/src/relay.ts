@@ -123,6 +123,7 @@ function unavailable(name: string, reason: string | undefined): string {
     sshd: `ops host ${name}: its connector can't reach sshd`,
     'connector-gone': `ops host ${name}: its connector went away`,
     refused: `ops host ${name}: its connector refused the session`,
+    stopping: 'the relay is stopping (a restart or an update): try again shortly',
   };
   return (reason !== undefined && Object.hasOwn(words, reason) ? words[reason] : undefined) ?? `ops host ${name} not connected to this relay`;
 }
