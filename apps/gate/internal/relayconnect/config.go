@@ -23,6 +23,7 @@ const (
 	EnvURLs        = "MDRB_RELAY_URLS"
 	EnvName        = "MDRB_RELAY_NAME"
 	EnvTokenFile   = "MDRB_RELAY_TOKEN_FILE"
+	EnvTokenFiles  = "MDRB_RELAY_TOKEN_FILES"
 	EnvSSHD        = "MDRB_RELAY_SSHD"
 	EnvMaxSessions = "MDRB_RELAY_MAX_SESSIONS"
 	EnvSpread      = "MDRB_RELAY_SPREAD_SOURCES"
@@ -41,9 +42,11 @@ const (
 // Config is what Load read.
 type Config struct {
 	// Relays: base URLs, normalised (wss://host[:port][/path], ws:// only to this machine).
-	Relays      []string
-	Name        string
-	TokenFile   string
+	Relays []string
+	Name   string
+	// TokenFiles: each relay's token file, in the order of Relays (one file repeated when a
+	// single MDRB_RELAY_TOKEN_FILE serves them all).
+	TokenFiles  []string
 	SSHD        string
 	MaxSessions int
 	Spread      bool
@@ -95,13 +98,67 @@ func Load(getenv func(string) string) (cfg Config, warnings []string, err error)
 		add("%s %q: a-z, 0-9 and -, at most 63, not starting with -", EnvName, cfg.Name)
 	}
 
-	cfg.TokenFile = getenv(EnvTokenFile)
-	if cfg.TokenFile == "" {
-		add("%s is not set: the file that holds this connector's token (%s...)", EnvTokenFile, TokenPrefix)
-	} else if _, err := ReadToken(cfg.TokenFile); err != nil {
-		add("%s: %v", EnvTokenFile, err)
-	} else if w := tokenFileWarning(cfg.TokenFile); w != "" {
-		warnings = append(warnings, w)
+	// A token per relay (threat model M1): a relay's operator sees the token it checks, and with
+	// one token for all could register the name at the other relay too.
+	urls := 0
+	for _, s := range strings.Split(raw, ",") {
+		if strings.TrimSpace(s) != "" {
+			urls++
+		}
+	}
+	one, many := getenv(EnvTokenFile), strings.TrimSpace(getenv(EnvTokenFiles))
+	var files []string
+	switch {
+	case one != "" && many != "":
+		add("%s and %s are both set: one file for one relay, or one file per relay, not both", EnvTokenFile, EnvTokenFiles)
+	case one == "" && many == "":
+		add("%s is not set (nor %s): the file that holds this connector's token (%s...), or one file per relay in the order of %s",
+			EnvTokenFile, EnvTokenFiles, TokenPrefix, EnvURLs)
+	case one != "":
+		files = []string{one}
+	default:
+		for _, f := range strings.Split(many, ",") {
+			if f = strings.TrimSpace(f); f == "" {
+				add("%s: an empty entry", EnvTokenFiles)
+				files = nil
+				break
+			}
+			files = append(files, f)
+		}
+		if files != nil && urls > 0 && len(files) != urls {
+			add("%s names %d files for %d relays: one per relay, in the order of %s", EnvTokenFiles, len(files), urls, EnvURLs)
+			files = nil
+		}
+	}
+	env := EnvTokenFile
+	if many != "" {
+		env = EnvTokenFiles
+	}
+	tokens := map[string]int{} // token → 1 + the relay it is for; compared, never shown
+	for i, f := range files {
+		tok, err := ReadToken(f)
+		if err != nil {
+			add("%s: %v", env, err)
+			continue
+		}
+		if j, dup := tokens[tok]; dup {
+			add("%s: the files for relays %d and %d hold the same token: give each relay its own", env, j, i+1)
+		}
+		tokens[tok] = i + 1
+		if w := tokenFileWarning(f); w != "" {
+			warnings = append(warnings, w)
+		}
+	}
+	if len(files) == 1 && one != "" {
+		for range max(urls, 1) {
+			cfg.TokenFiles = append(cfg.TokenFiles, one)
+		}
+		if urls > 1 {
+			warnings = append(warnings, fmt.Sprintf("%s: the same token for %d relays: a relay's operator could use it at the other; give each relay its own token (%s)",
+				EnvTokenFile, urls, EnvTokenFiles))
+		}
+	} else {
+		cfg.TokenFiles = files
 	}
 
 	cfg.SSHD = getenv(EnvSSHD)

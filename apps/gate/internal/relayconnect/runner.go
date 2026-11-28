@@ -100,11 +100,11 @@ func (r *Runner) Run(ctx context.Context) {
 	r.log.event("start", "name", r.cfg.Name, "relays", fmt.Sprint(r.cfg.Relays), "sshd", r.cfg.SSHD,
 		"max_sessions", strconv.Itoa(r.cfg.MaxSessions), "spread_sources", yesNo(r.spread), "sessions_dir", r.sessionsDir)
 	var loops sync.WaitGroup
-	for _, base := range r.cfg.Relays {
+	for i, base := range r.cfg.Relays {
 		loops.Add(1)
 		go func() {
 			defer loops.Done()
-			r.loop(ctx, base)
+			r.loop(ctx, base, r.cfg.TokenFiles[i])
 		}()
 	}
 	loops.Wait()
@@ -186,10 +186,11 @@ func retryAfter(s string, now time.Time) (time.Duration, bool) {
 	return 0, false
 }
 
-func (r *Runner) loop(ctx context.Context, base string) {
+// loop runs a relay's control sockets, each with that relay's own token (tokenFile).
+func (r *Runner) loop(ctx context.Context, base, tokenFile string) {
 	b := backoff{rand: r.rand}
 	for {
-		e := r.control(ctx, base)
+		e := r.control(ctx, base, tokenFile)
 		if ctx.Err() != nil {
 			return
 		}
@@ -201,8 +202,8 @@ func (r *Runner) loop(ctx context.Context, base string) {
 		switch e.status {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 			// Loud: nothing works until someone fixes the token, the name or the relay's files.
-			r.log.event("relay-refused", append(kv, "status", strconv.Itoa(e.status),
-				"fix", "check "+EnvTokenFile+" and "+EnvName+" against the relay's RELAY_CONNECTORS_FILE (and its source ranges), and that the relay runs pairing mode")...)
+			r.log.event("relay-refused", append(kv, "status", strconv.Itoa(e.status), "token_file", tokenFile,
+				"fix", "check this relay's token file and "+EnvName+" against the relay's RELAY_CONNECTORS_FILE (and its source ranges), and that the relay runs pairing mode")...)
 		default:
 			r.log.event("relay-down", kv...)
 		}
@@ -268,9 +269,11 @@ func (r *Runner) dial(ctx context.Context, rawURL, tok string, max int64, timeou
 	})
 }
 
-// control runs one control connection: register, then take session offers until it ends.
-func (r *Runner) control(ctx context.Context, base string) ending {
-	tok, err := ReadToken(r.cfg.TokenFile)
+// control runs one control connection: register, then take session offers until it ends. The
+// relay's token file is read for each control socket (a rotated Secret is picked up), and its
+// sessions' data sockets use the same token.
+func (r *Runner) control(ctx context.Context, base, tokenFile string) ending {
+	tok, err := ReadToken(tokenFile)
 	if err != nil {
 		return ending{why: err.Error()}
 	}

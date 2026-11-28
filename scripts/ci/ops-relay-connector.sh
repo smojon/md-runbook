@@ -114,7 +114,9 @@ k get pod "$pod" -o json | jq -e '[.spec.volumes[].name | select(startswith("kub
 echo "ok: as in 0.36.x, Kubernetes mounts its own token (kube-api-access-*)"
 
 # ---- relay-connector.yaml, on that Deployment ----
-k create secret generic md-runbook-ops-relay --from-literal=token="mdrbc-$(openssl rand -hex 32)"
+# A token per relay, as the file's comments say (token-1, token-2).
+k create secret generic md-runbook-ops-relay --from-literal=token-1="mdrbc-$(openssl rand -hex 32)" \
+  --from-literal=token-2="mdrbc-$(openssl rand -hex 32)"
 # The image kind loaded; relays that don't resolve (.invalid, RFC 6761): the connector retries.
 sed -e 's|image: ghcr.io/smojon/md-runbook-ops:latest|image: md-runbook-ops:ci|' \
   -e 's|wss://relay1.example.net,wss://relay2.example.net|wss://relay1.invalid,wss://relay2.invalid|' \
@@ -137,10 +139,12 @@ k exec "$pod" -c ops -- test -s "$sa/token" || fail "the container ops lost its 
 echo "ok: on a 0.36.x-style Deployment the patch alone keeps the token out of relay-connect"
 
 [ "$(k exec "$pod" -c relay-connect -- id -u)" = 10002 ] || fail "relay-connect doesn't run as 10002"
-k exec "$pod" -c relay-connect -- test -r /etc/md-runbook-relay/token || fail "relay-connect can't read its token"
-if k exec "$pod" -c ops -- test -e /etc/md-runbook-relay/token; then
-  fail "the container ops sees the connector's token"
-fi
+for n in 1 2; do
+  k exec "$pod" -c relay-connect -- test -r "/etc/md-runbook-relay/token-$n" || fail "relay-connect can't read its token-$n"
+  if k exec "$pod" -c ops -- test -e "/etc/md-runbook-relay/token-$n"; then
+    fail "the container ops sees the connector's token-$n"
+  fi
+done
 if k exec "$pod" -c ops -- touch /run/md-runbook-relay/forged 2> "$work/touch.err"; then
   fail "the container ops can write the sessions folder"
 fi

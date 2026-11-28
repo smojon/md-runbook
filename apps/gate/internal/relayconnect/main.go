@@ -11,7 +11,10 @@ const usage = `md-runbook-relay-connect: dials out to md-runbook relays and brin
 local sshd, so the ops host needs no inbound port. Settings (environment):
   MDRB_RELAY_URLS            wss://relay1.example.net[,wss://relay2.example.net]  (required)
   MDRB_RELAY_NAME            this host's name on the relays                       (required)
-  MDRB_RELAY_TOKEN_FILE      the file with this connector's token (mdrbc-...)     (required)
+  MDRB_RELAY_TOKEN_FILES     one token file per relay, in the order of MDRB_RELAY_URLS:
+                             /etc/md-runbook-relay/token-1,/etc/md-runbook-relay/token-2
+                             (each relay its own mdrbc-... token: a relay's operator sees it)
+  MDRB_RELAY_TOKEN_FILE      or: one file with the token, for a single relay  (one of the two)
   MDRB_RELAY_SSHD            sshd's address                        (default 127.0.0.1:2222)
   MDRB_RELAY_MAX_SESSIONS    sessions at once, more are refused    (default 16)
   MDRB_RELAY_SPREAD_SOURCES  yes or no: one 127.x source per client (Linux; default yes)

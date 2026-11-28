@@ -2,10 +2,14 @@
 # (docs/features/ops-outbound.md, "Through our own relay"). A strategic merge patch of the
 # Deployment in md-runbook-ops.yaml: it adds the container relay-connect, its token, and the
 # folder where it tells the gate who each session's client is. Apply it after md-runbook-ops.yaml,
-# with your relays and name below:
-#   printf 'mdrbc-%s\n' "$(openssl rand -hex 32)" > token   # its line in RELAY_CONNECTORS_FILE
-#   kubectl -n md-runbook-ops create secret generic md-runbook-ops-relay --from-file=token
+# with your relays and name below. A token per relay, each in that relay's RELAY_CONNECTORS_FILE
+# only: a relay's operator sees the token it checks, and with one token for both could register
+# this name at the other relay too.
+#   for n in 1 2; do printf 'mdrbc-%s\n' "$(openssl rand -hex 32)" > token-$n; done
+#   kubectl -n md-runbook-ops create secret generic md-runbook-ops-relay --from-file=token-1 --from-file=token-2
 #   kubectl -n md-runbook-ops patch deployment md-runbook-ops --patch-file relay-connector.yaml
+# With one relay: one URL in MDRB_RELAY_URLS, MDRB_RELAY_TOKEN_FILES=/etc/md-runbook-relay/token-1,
+# and only token-1 in the Secret and in items below.
 # kubectl apply of md-runbook-ops.yaml keeps it (apply leaves what it didn't set). To remove it,
 # see the page above.
 #
@@ -42,8 +46,9 @@ spec:
             # clients ask for (md-runbook relay-connect --name).
             - name: MDRB_RELAY_NAME
               value: prod-eu
-            - name: MDRB_RELAY_TOKEN_FILE
-              value: /etc/md-runbook-relay/token
+            # Each relay's token, in the order of MDRB_RELAY_URLS (the Secret's keys below).
+            - name: MDRB_RELAY_TOKEN_FILES
+              value: /etc/md-runbook-relay/token-1,/etc/md-runbook-relay/token-2
           securityContext:
             # Not ops (10001): its sessions files aren't the gate's account's. The pod's group
             # (fsGroup 10001) still reads its Secret and writes the emptyDir.
@@ -68,13 +73,14 @@ spec:
             - { name: relay-sessions, mountPath: /run/md-runbook-relay, readOnly: true }
             - { name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
       volumes:
-        # kubectl -n md-runbook-ops create secret generic md-runbook-ops-relay --from-file=token
+        # kubectl -n md-runbook-ops create secret generic md-runbook-ops-relay --from-file=token-1 --from-file=token-2
         - name: relay-token
           secret:
             secretName: md-runbook-ops-relay
             defaultMode: 0440
             items:
-              - { key: token, path: token }
+              - { key: token-1, path: token-1 }
+              - { key: token-2, path: token-2 }
         # One file of about 150 bytes per open session (MDRB_RELAY_SESSIONS_DIR), in memory. A
         # tmpfs takes a 4 KiB page per file: 8Mi holds MDRB_RELAY_MAX_SESSIONS' most, 1024.
         - name: relay-sessions

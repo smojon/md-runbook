@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,12 +45,14 @@ type fakeRelay struct {
 	t     *testing.T
 	srv   *httptest.Server
 	hello string
+	token string // the connector token it takes (default testToken)
 
 	mu           sync.Mutex
 	refusals     []refusal
 	acceptStatus int
 
-	conns []*wsclient.Conn
+	conns   []*wsclient.Conn
+	offered []string // "PATH TOKEN" for each request: which token it heard where
 
 	ctl     chan *wsclient.Conn
 	accepts chan accepted
@@ -59,7 +62,7 @@ type fakeRelay struct {
 
 func newFakeRelay(t *testing.T, tlsServer bool) *fakeRelay {
 	t.Helper()
-	fr := &fakeRelay{t: t, hello: `{"t":"hello","relay":"r1","ping":30}`,
+	fr := &fakeRelay{t: t, hello: `{"t":"hello","relay":"r1","ping":30}`, token: testToken,
 		ctl: make(chan *wsclient.Conn, 16), accepts: make(chan accepted, 16), names: make(chan string, 16), gone: make(chan struct{})}
 	fr.srv = httptest.NewUnstartedServer(http.HandlerFunc(fr.serve))
 	fr.srv.Config.ErrorLog = log.New(io.Discard, "", 0) // TestPrivateCA's refused handshakes
@@ -108,7 +111,14 @@ func (fr *fakeRelay) refuseNext(rs ...refusal) {
 }
 
 func (fr *fakeRelay) serve(w http.ResponseWriter, r *http.Request) {
-	if !wsclient.Offered(r, "token."+testToken) || !wsclient.Offered(r, Subprotocol) {
+	fr.mu.Lock()
+	for _, p := range wsclient.OfferedProtocols(r) {
+		if tok, ok := strings.CutPrefix(p, "token."); ok {
+			fr.offered = append(fr.offered, r.URL.Path+" "+tok)
+		}
+	}
+	fr.mu.Unlock()
+	if !wsclient.Offered(r, "token."+fr.token) || !wsclient.Offered(r, Subprotocol) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -283,7 +293,8 @@ func tokenFile(t *testing.T, token string) string {
 
 func newHarness(t *testing.T, sshd string, relays ...string) *harness {
 	t.Helper()
-	cfg := Config{Relays: relays, Name: "ci-ops", TokenFile: tokenFile(t, testToken), SSHD: sshd,
+	tf := tokenFile(t, testToken)
+	cfg := Config{Relays: relays, Name: "ci-ops", TokenFiles: slices.Repeat([]string{tf}, len(relays)), SSHD: sshd,
 		MaxSessions: 4, SessionsDir: filepath.Join(t.TempDir(), "sessions")}
 	h := &harness{log: &syncBuffer{}, sleeps: make(chan time.Duration, 100), done: make(chan struct{})}
 	h.r = NewRunner(cfg, h.log)
@@ -502,7 +513,7 @@ func TestRegisterAndBackoff(t *testing.T) {
 		t.Fatalf("%v", up)
 	}
 	refused := h.log.events("relay-refused")
-	if len(refused) != 1 || refused[0]["status"] != "401" || refused[0]["retry_in"] != "5m0s" || !strings.Contains(refused[0]["fix"], EnvTokenFile) {
+	if len(refused) != 1 || refused[0]["status"] != "401" || refused[0]["retry_in"] != "5m0s" || refused[0]["token_file"] != h.r.cfg.TokenFiles[0] {
 		t.Fatalf("%v", refused)
 	}
 }
@@ -780,7 +791,7 @@ func TestAcceptUsesTheControlSocketsToken(t *testing.T) {
 	h := newHarness(t, sshd.ln.Addr().String(), fr.url())
 	h.start(t)
 	ctl := recv(t, fr.ctl, "the control socket")
-	if err := os.WriteFile(h.r.cfg.TokenFile, []byte("mdrbc-rotated-0123456789abcdefgh\n"), 0o600); err != nil {
+	if err := os.WriteFile(h.r.cfg.TokenFiles[0], []byte("mdrbc-rotated-0123456789abcdefgh\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	id := newID()

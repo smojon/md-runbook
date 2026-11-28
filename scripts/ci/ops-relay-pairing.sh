@@ -9,7 +9,8 @@
 #     then r1, checks the host key (a wrong one: "REMOTE HOST IDENTIFICATION HAS CHANGED"), and
 #     after r1 stops, through r2;
 #   - each session comes to sshd from a 127.x address of its own (the connector's source spreading);
-#   - tokens of the other kind get 401; no log holds a token;
+#   - tokens of the other kind get 401, and so does one relay's connector token at the other
+#     (a token per relay); no log holds a token;
 #   - test/ops.live.test.ts through the relays (connectRelay).
 # Needs the images md-runbook-ops:ci and md-runbook-relay:ci, out/ (npm run compile), and a kind
 # cluster named relay (for the ops host's kubeconfig). Runs on a CI runner: it uses sudo for the
@@ -60,16 +61,21 @@ printf '%s\n' 'unsigned = allow' 'allowed_signers = /etc/md-runbook/allowed_sign
   'log = /var/log/md-runbook/gate.log' 'sshd_force_command = yes' 'kill_leftovers = yes' > gate/gate.conf
 kind get kubeconfig --name relay --internal > kubeconfig/config
 client_token=$(openssl rand -hex 32)
-connector_token=mdrbc-$(openssl rand -hex 32)
+# A connector token per relay, each only in its relay's connectors file: one relay's operator
+# can't register ci-ops at the other.
+connector_token1=mdrbc-$(openssl rand -hex 32)
+connector_token2=mdrbc-$(openssl rand -hex 32)
 # The connector registers ci-ops from the ops host's loopback only (a CIDR pin).
-echo "ci-ops $connector_token 127.0.0.0/8" > relay/connectors
+echo "ci-ops $connector_token1 127.0.0.0/8" > relay/connectors-1
+echo "ci-ops $connector_token2 127.0.0.0/8" > relay/connectors-2
 echo "$client_token ci-ops" > relay/clients
 ( umask 077; printf '%s\n' "$client_token" > client-token )
-printf '%s\n' "$connector_token" > connector/token
+printf '%s\n' "$connector_token1" > connector/token-1
+printf '%s\n' "$connector_token2" > connector/token-2
 chmod -R a+rX keys gate kubeconfig relay connector
 # As a Kubernetes Secret would be: the container's account only. The connector warns otherwise.
-sudo chown 10001:10001 connector/token
-sudo chmod 0400 connector/token
+sudo chown 10001:10001 connector/token-1 connector/token-2
+sudo chmod 0400 connector/token-1 connector/token-2
 
 # ---- the ops host: sshd on 2222 inside, not published; the relays' ports on 127.0.0.1 ----
 docker run -d --name ops --network kind -p "127.0.0.1:$P1:$P1" -p "127.0.0.1:$P2:$P2" \
@@ -101,15 +107,15 @@ done
 echo "ok: no SSH port on the runner"
 
 # ---- two relays in the ops container's network namespace ----
-relay() { # NAME PORT ID
+relay() { # NAME PORT ID CONNECTORS_FILE
   docker run -d --name "$1" --network container:ops --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true --tmpfs /tmp:mode=1777 \
     -e RELAY_PORT="$2" -e RELAY_ID="$3" \
-    -e RELAY_CONNECTORS_FILE=/run/relay/connectors -e RELAY_CLIENTS_FILE=/run/relay/clients \
+    -e RELAY_CONNECTORS_FILE="/run/relay/$4" -e RELAY_CLIENTS_FILE=/run/relay/clients \
     -v "$work/relay:/run/relay:ro" md-runbook-relay:ci > /dev/null
 }
-relay relay1 "$P1" r1
-relay relay2 "$P2" r2
+relay relay1 "$P1" r1 connectors-1
+relay relay2 "$P2" r2 connectors-2
 for p in "$P1" "$P2"; do
   ok=
   for _ in $(seq 1 30); do
@@ -127,7 +133,8 @@ docker run -d --name connector --network container:ops --read-only --cap-drop AL
   --security-opt no-new-privileges:true \
   --tmpfs /run/md-runbook-relay:uid=10001,gid=10001,mode=0755 \
   -v "$work/connector:/etc/md-runbook-relay:ro" \
-  -e MDRB_RELAY_URLS="$R1,$R2" -e MDRB_RELAY_NAME=ci-ops -e MDRB_RELAY_TOKEN_FILE=/etc/md-runbook-relay/token \
+  -e MDRB_RELAY_URLS="$R1,$R2" -e MDRB_RELAY_NAME=ci-ops \
+  -e MDRB_RELAY_TOKEN_FILES=/etc/md-runbook-relay/token-1,/etc/md-runbook-relay/token-2 \
   --entrypoint /usr/local/bin/md-runbook-relay-connect md-runbook-ops:ci > /dev/null
 within 30 relay1 '"event":"connector-up"' || fail "the connector didn't register at r1"
 within 30 relay2 '"event":"connector-up"' || fail "the connector didn't register at r2"
@@ -179,9 +186,15 @@ upgrade() { # PORT PATH SUBPROTOCOLS: the HTTP status of a WebSocket upgrade
 }
 s=$(upgrade "$P1" '/v1/connector?name=ci-ops' "mdrb-connector.v1, token.$client_token")
 [ "$s" = 401 ] || fail "a client token on /v1/connector: HTTP $s, not 401"
-s=$(upgrade "$P1" '/v1/connect?name=ci-ops' "mdrb-relay.v1, token.$connector_token")
+s=$(upgrade "$P1" '/v1/connect?name=ci-ops' "mdrb-relay.v1, token.$connector_token1")
 [ "$s" = 401 ] || fail "a connector token on /v1/connect: HTTP $s, not 401"
 echo "ok: a token of the other kind gets 401"
+# A relay's connector token is unknown at the other relay: its operator can't take ci-ops there.
+s=$(upgrade "$P2" '/v1/connector?name=ci-ops' "mdrb-connector.v1, token.$connector_token1")
+[ "$s" = 401 ] || fail "r1's connector token at r2: HTTP $s, not 401"
+s=$(upgrade "$P1" '/v1/connector?name=ci-ops' "mdrb-connector.v1, token.$connector_token2")
+[ "$s" = 401 ] || fail "r2's connector token at r1: HTTP $s, not 401"
+echo "ok: each relay's connector token works at that relay only"
 
 # ---- the app's SSH code through the relays (connectRelay) ----
 ( cd "$root" &&
@@ -212,7 +225,7 @@ echo "ok: with r1 alone and stopped, relay-connect says why"
 # ---- no log holds a token ----
 for c in ops relay1 relay2 connector; do logs "$c"; done
 for f in ops.log relay1.log relay2.log connector.log first.err wrong.err second.err none.err; do
-  for t in "$client_token" "${connector_token#mdrbc-}"; do
+  for t in "$client_token" "${connector_token1#mdrbc-}" "${connector_token2#mdrbc-}"; do
     if grep -qF -- "${t:0:16}" "$f"; then fail "$f holds a token"; fi
   done
 done
