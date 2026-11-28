@@ -45,8 +45,13 @@ export function hostProblems(h: { name?: unknown; hostname?: unknown; port?: unk
   if (user === '') p.push('user: missing');
   else if (user.startsWith('-') || /\s/.test(user) || user.length > 64) p.push('user: one word, not starting with -');
   if (h.group !== undefined && (typeof h.group !== 'string' || /[\r\n\t]/.test(h.group) || h.group.length > NAME_MAX)) p.push('group: one line of text');
-  if (h.relay !== undefined && (typeof h.relay !== 'string' || (h.relay.trim() !== '' && !RELAY_HOST_NAME.test(h.relay.trim())))) {
-    p.push("relay: the host's name at the relay: a-z, 0-9 and -, up to 63, no capitals");
+  // An empty relay is refused, not read as none: a half-edited entry must not quietly mean TCP.
+  if (h.relay !== undefined && (typeof h.relay !== 'string' || !RELAY_HOST_NAME.test(h.relay.trim()))) {
+    p.push(
+      typeof h.relay === 'string' && h.relay.trim() === ''
+        ? 'relay: empty (leave it out for a host reached at hostname:port)'
+        : "relay: the host's name at the relay: a-z, 0-9 and -, up to 63, no capitals",
+    );
   }
   return p;
 }
@@ -293,8 +298,6 @@ export function remoteLabel(r: Pick<RemotePlan, 'hosts' | 'group'>): string {
 export const RELAY_HOST_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Relays tried in order: two cover one being down or replaced. */
 export const MAX_RELAYS = 2;
-/** The relay refuses shorter tokens (apps/relay). */
-export const RELAY_TOKEN_MIN = 24;
 
 export interface RelaySetting {
   url: string;
@@ -322,7 +325,8 @@ export function readRelays(raw: unknown, urlProblem: (url: string) => string | u
     const url = typeof item === 'object' && item !== null && typeof (item as { url?: unknown }).url === 'string' ? ((item as { url: string }).url).trim() : undefined;
     if (url === undefined) return void problems.push(`relay ${i + 1}: expected { "url": "wss://…" }`);
     const bad = urlProblem(url);
-    if (bad) return void problems.push(`relay ${i + 1} (${url}): ${bad}`);
+    // Never shown: a refused address may hold a password or a token (user:pw@, ?token=).
+    if (bad) return void problems.push(`relay ${i + 1}: ${bad}`);
     if (relays.some((r) => relayKey(r.url) === relayKey(url))) return void problems.push(`relay ${i + 1} (${url}): listed twice`);
     if (relays.length >= MAX_RELAYS) return void problems.push(`relay ${i + 1} (${url}): at most ${MAX_RELAYS} relays, the others are left out`);
     relays.push({ url });
@@ -332,11 +336,10 @@ export function readRelays(raw: unknown, urlProblem: (url: string) => string | u
 
 /**
  * Why a typed relay token can't be kept, or undefined. `tokenProblem`: relayTokenProblem of
- * @md-runbook/ssh (RFC 7230 token characters, no connector token); the relay's minimum length on top.
+ * @md-runbook/ssh (RFC 7230 token characters, at least 24, no connector token), as the CLI checks.
  */
 export function relayTokenInputProblem(token: string, tokenProblem: (token: string) => string | undefined): string | undefined {
-  const t = token.trim();
-  return tokenProblem(t) ?? (t.length < RELAY_TOKEN_MIN ? `at least ${RELAY_TOKEN_MIN} characters: the relay refuses shorter tokens` : undefined);
+  return tokenProblem(token.trim());
 }
 
 /** How md-runbook reaches a host: TCP to hostname:port, through the relays by its name, or not (and why). */

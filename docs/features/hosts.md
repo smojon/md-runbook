@@ -30,7 +30,8 @@ They are kept in the user setting `mdRunbook.hosts`:
 ]
 ```
 
-- User settings only: a workspace's settings can't add a host or point a name elsewhere.
+- User settings only (in a remote window or dev container: that machine's settings). A
+  workspace's settings can't add a host or point a name elsewhere.
 - Names compare whatever the case, as in the app.
 - A hostname or user that starts with `-` or has a space is refused.
 
@@ -61,15 +62,26 @@ host through the relay. SSH runs end to end: the relay sees only encrypted traff
    from the relay's operator, once per relay.
 
 - `relay`: `a-z`, `0-9` and `-`, up to 63. **Add Host…** and **Edit…** ask for it too.
-- `url`: `wss://` only. `ws://` only to `localhost` or `127.0.0.1`, for tests.
+- `url`: `wss://` or `https://`. `ws://` and `http://` only to `localhost` or `127.0.0.1`, for
+  tests.
 - `hostname` and `port` still name the host key's pin. Adding `relay` to a host, or taking it
   off, keeps the trusted key. A different server behind the relay shows "changed" and nothing is
   sent.
 - Tokens are kept in VS Code's secret storage, one per relay address. A connector's token
   (`mdrbc-…`) is refused, as is one under 24 characters.
 - **Clear Relay Token…** removes one, also for a relay no longer listed.
-- User settings only: a workspace can't add a relay or point a host at one.
-- md-runbook sets no proxy of its own for relays. Not tested yet behind VS Code's `http.proxy`.
+- User settings only (in a remote window or dev container: that machine's settings). A
+  workspace can't add a relay or point a host at one.
+
+Relays and proxies:
+
+- Relay connections follow VS Code's proxy settings: `http.proxy`, else the system's proxy.
+  SSH to a host's own port doesn't.
+- A proxy that inspects TLS can then read the relay token: it travels in a WebSocket header.
+  SSH itself stays encrypted end to end.
+- Not tested behind a proxy yet.
+- To reach a relay directly, add its host name to `http.noProxy`. Or set `http.proxySupport` to
+  `off`, which applies to every extension.
 
 What the errors mean:
 

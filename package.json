@@ -2563,11 +2563,11 @@
                   "type": "string",
                   "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
                   "patternErrorMessage": "The host's name at the relay: a-z, 0-9 and -, up to 63, no capitals.",
-                  "description": "For a host that only dials out: its name at the relays of mdRunbook.relays. It is reached through them, not at hostname:port (which still names its host key)."
+                  "description": "For a host that only dials out: its name at the relays of mdRunbook.relays. It is reached through them, not at hostname:port (which still names its host key). Leave it out for a host reached at hostname:port."
                 }
               }
             },
-            "markdownDescription": "The hosts cells can run on over SSH: a block with `host=NAME`, **Run on a Group…** and **Practice on a Host…**. Keys come from your SSH agent, else from md-runbook’s own key (**Hosts… → Copy md-runbook Public Key**). A host key is trusted once, after you compare its fingerprint. **md-runbook: Hosts…** adds, edits and removes them. A host with `relay` goes through the relays of `#mdRunbook.relays#`. User settings only: a workspace can’t add hosts.",
+            "markdownDescription": "The hosts cells can run on over SSH: a block with `host=NAME`, **Run on a Group…** and **Practice on a Host…**. Keys come from your SSH agent, else from md-runbook’s own key (**Hosts… → Copy md-runbook Public Key**). A host key is trusted once, after you compare its fingerprint. **md-runbook: Hosts…** adds, edits and removes them. A host with `relay` goes through the relays of `#mdRunbook.relays#`. User settings only (in a remote window or dev container: that machine’s settings): a workspace can’t add hosts.",
             "order": 1
           },
           "mdRunbook.relays": {
@@ -2586,11 +2586,11 @@
                   "type": "string",
                   "pattern": "^\\s*([wW][sS][sS]|[hH][tT][tT][pP][sS])://|^\\s*([wW][sS]|[hH][tT][tT][pP])://(localhost|127\\.0\\.0\\.1)([:/]|\\s*$)",
                   "patternErrorMessage": "wss://… (ws:// only to localhost or 127.0.0.1).",
-                  "description": "The relay's address, such as wss://relay1.example.net."
+                  "description": "The relay's address: wss:// or https://, such as wss://relay1.example.net."
                 }
               }
             },
-            "markdownDescription": "Your md-runbook relays (pairing mode), for hosts in `#mdRunbook.hosts#` with `relay`: ops hosts that only dial out. At most 2, tried in order. Each needs its client token: **md-runbook: Set Relay Token…** keeps it in VS Code’s secret storage. md-runbook sets no proxy of its own for them. User settings only. See [remote hosts](https://github.com/smojon/md-runbook/blob/main/docs/features/hosts.md#through-a-relay).",
+            "markdownDescription": "Your md-runbook relays (pairing mode), for hosts in `#mdRunbook.hosts#` with `relay`: ops hosts that only dial out. At most 2, tried in order. Each needs its client token: **md-runbook: Set Relay Token…** keeps it in VS Code’s secret storage. Unlike SSH to a host’s port, relay connections follow VS Code’s proxy settings (`#http.proxy#`, else the system’s): a TLS-inspecting proxy can read the token. Not tested behind a proxy; `#http.noProxy#` skips it for a relay. User settings only (in a remote window or dev container: that machine’s settings). See [remote hosts](https://github.com/smojon/md-runbook/blob/main/docs/features/hosts.md#through-a-relay).",
             "order": 2
           }
         }

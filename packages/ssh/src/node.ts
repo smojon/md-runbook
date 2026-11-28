@@ -50,6 +50,7 @@ export {
   RELAY_NAME,
   RELAY_PROTOCOL,
   RELAY_SUBPROTOCOL,
+  RELAY_TOKEN_MIN_LENGTH,
   RelayConnectError,
   RelayConnectOptions,
   RelayEndpoint,

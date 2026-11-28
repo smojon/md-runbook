@@ -214,11 +214,16 @@ describe('hosts: through a relay', () => {
       { name: 'c', hostname: 'h', user: 'u', relay: '-x' },
       { name: 'd', hostname: 'h', user: 'u', relay: 'a'.repeat(64) },
       { name: 'e', hostname: 'h', user: 'u', relay: 7 },
+      // Empty is refused, never read as "TCP to hostname:port".
       { name: 'f', hostname: 'h', user: 'u', relay: '' },
+      { name: 'g', hostname: 'h', user: 'u', relay: '  ' },
+      { name: 'h', hostname: 'h', user: 'u' },
     ]);
-    assert.deepEqual(got, [ops, { name: 'f', hostname: 'h', port: 22, user: 'u' }]);
-    assert.equal(problems.length, 4);
-    for (const p of problems) assert.match(p, /relay: the host's name at the relay: a-z, 0-9 and -, up to 63, no capitals/);
+    assert.deepEqual(got, [ops, { name: 'h', hostname: 'h', port: 22, user: 'u' }]);
+    assert.equal(problems.length, 6);
+    for (const p of problems.slice(0, 4)) assert.match(p, /relay: the host's name at the relay: a-z, 0-9 and -, up to 63, no capitals/);
+    assert.match(problems[4]!, /host 6 \(f\): relay: empty \(leave it out for a host reached at hostname:port\)/);
+    assert.match(problems[5]!, /host 7 \(g\): relay: empty/);
     assert.deepEqual(hostProblems({ name: 'a', hostname: 'h', user: 'u', relay: 'a'.repeat(63) }), []);
     assert.deepEqual(hostSetting(ops), { name: 'ops-prod', hostname: 'ops-prod.internal', port: 2222, user: 'ops', relay: 'prod-eu' });
     assert.equal(hostDescription(ops), 'ops@ops-prod.internal:2222 · relay prod-eu');
@@ -233,18 +238,33 @@ describe('hosts: through a relay', () => {
     assert.deepEqual(readRelays(undefined, relayUrlProblem), { relays: [], problems: [] });
     assert.deepEqual(readRelays('wss://x', relayUrlProblem).problems, ['mdRunbook.relays: expected a list']);
     const { relays, problems } = readRelays(
-      [r1, { url: 'ws://relay.example.net' }, 'wss://x', { url: 'https://user@relay.example.net' }, { url: 'WSS://RELAY1.example.net:443/' }, r2, { url: 'ws://127.0.0.1:8022' }],
+      [
+        r1,
+        { url: 'ws://relay.example.net' },
+        'wss://x',
+        { url: 'https://user:hunter2-pw@relay.example.net' },
+        { url: 'wss://relay.example.net/?token=secret-in-the-query' },
+        { url: 'WSS://RELAY1.example.net:443/' },
+        r2,
+        { url: 'ws://127.0.0.1:8022' },
+      ],
       relayUrlProblem,
     );
     assert.deepEqual(relays, [r1, r2]);
     assert.equal(relays.length, MAX_RELAYS);
+    // A refused address is never shown: it may hold a password or a token.
     assert.deepEqual(problems, [
-      'relay 2 (ws://relay.example.net): needs wss:// (ws:// only to localhost or 127.0.0.1)',
+      'relay 2: needs wss:// (ws:// only to localhost or 127.0.0.1)',
       'relay 3: expected { "url": "wss://…" }',
-      'relay 4 (https://user@relay.example.net): not a relay address',
-      'relay 5 (WSS://RELAY1.example.net:443/): listed twice',
-      'relay 7 (ws://127.0.0.1:8022): at most 2 relays, the others are left out',
+      'relay 4: not a relay address',
+      'relay 5: not a relay address (no user, query or fragment)',
+      'relay 6 (WSS://RELAY1.example.net:443/): listed twice',
+      'relay 8 (ws://127.0.0.1:8022): at most 2 relays, the others are left out',
     ]);
+    assert.doesNotMatch(problems.join('\n'), /hunter2|secret-in-the-query/);
+    // Nor in the route's error, which reaches the cell's output and a notification.
+    const route = hostRoute(ops, [], new Map(), readRelays([{ url: 'wss://u:hunter2-pw@relay.example.net' }], relayUrlProblem).problems);
+    assert.ok(route.kind === 'error' && !route.error.includes('hunter2'), JSON.stringify(route));
     assert.deepEqual(readRelays([{ url: 'ws://localhost:8022' }], relayUrlProblem).relays, [{ url: 'ws://localhost:8022' }]);
   });
 
@@ -259,7 +279,9 @@ describe('hosts: through a relay', () => {
     assert.equal(relayTokenInputProblem(TOKEN, relayTokenProblem), undefined);
     assert.equal(relayTokenInputProblem(` ${TOKEN} `, relayTokenProblem), undefined);
     assert.match(relayTokenInputProblem('', relayTokenProblem)!, /empty/);
-    assert.match(relayTokenInputProblem('short-token', relayTokenProblem)!, /at least 24 characters/);
+    // relayTokenProblem's own minimum, as the CLI checks it.
+    assert.match(relayTokenInputProblem('short-token', relayTokenProblem)!, /shorter than 24 characters/);
+    assert.equal(relayTokenInputProblem('a'.repeat(24), relayTokenProblem), undefined);
     assert.match(relayTokenInputProblem('mdrbc-connector-token-0123456789', relayTokenProblem)!, /connector's token/);
     const bad = relayTokenInputProblem('abc/def=ghi,0123456789abcdefgh', relayTokenProblem)!;
     assert.match(bad, /punctuation/);

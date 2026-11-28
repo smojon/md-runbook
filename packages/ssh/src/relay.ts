@@ -77,16 +77,19 @@ export function relayUrlProblem(url: string): string | undefined {
 /** A connector's token (the relay's RELAY_CONNECTORS_FILE) starts with this; no client token does. */
 export const CONNECTOR_TOKEN_PREFIX = 'mdrbc-';
 
+/** The relay refuses shorter tokens of any kind (apps/relay). */
+export const RELAY_TOKEN_MIN_LENGTH = 24;
+
 /**
  * Why this can't be a client token, or undefined: empty, a connector's token (`mdrbc-`: the relay
- * would refuse it and count a failed check), or a character a subprotocol can't carry (RFC 7230
- * token characters).
+ * would refuse it and count a failed check), a character a subprotocol can't carry (RFC 7230
+ * token characters), or shorter than the relay takes.
  */
 export function relayTokenProblem(token: string): string | undefined {
   if (token === '') return 'the token is empty';
   if (token.startsWith(CONNECTOR_TOKEN_PREFIX)) return `this is a connector's token (${CONNECTOR_TOKEN_PREFIX}…), not a client token: use the token the relay's operator gave you for clients`;
   const bad = [...token].find((ch) => !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]$/.test(ch));
-  if (bad === undefined) return undefined;
+  if (bad === undefined) return token.length < RELAY_TOKEN_MIN_LENGTH ? `the token is shorter than ${RELAY_TOKEN_MIN_LENGTH} characters: the relay refuses it` : undefined;
   // Described, never shown: it is part of a secret.
   const kind =
     bad === ' ' || bad === '\t'

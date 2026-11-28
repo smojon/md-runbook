@@ -343,7 +343,8 @@ Then `ssh ops-prod`. SSH runs end to end: the relay sees only encrypted traffic.
 - **The token** is read from `--token-file`, else from `MDRB_RELAY_TOKEN`. There is no
   `--token`: other users of the machine can read command lines.
 - **The token file:** on Linux and macOS, one that others can read gets a warning
-  (`chmod 600` it). It holds a client token: a connector's token (`mdrbc-…`) is refused.
+  (`chmod 600` it). It holds a client token: a connector's token (`mdrbc-…`) is refused, as is
+  one under 24 characters.
 - **Exit code:** `0` when the relay closed the connection normally, `2` for wrong usage. `255`
   when no relay connected (stderr has one line per relay) or the connection failed.
 - **A failed connection** is a cut, or a close with an error code (any code but `1000` or

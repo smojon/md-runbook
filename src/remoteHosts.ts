@@ -302,8 +302,9 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
 
   // ---- connections ----
 
+  /** Per runbook, route (tcp or relay: two entries for one address don't close each other's), address and user. */
   private connectionKey(nb: vscode.NotebookDocument, host: HostEntry): string {
-    return `${nb.uri.toString()}\n${pinKeyOf(host)}\n${host.user}`;
+    return `${nb.uri.toString()}${hostConnectionSuffix(host)}`;
   }
 
   /** One session per runbook and host, kept between cells; replaced when the host, its pin, `shell:` or the key's certificate changed. */
@@ -494,7 +495,7 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
             error: [
               `The host key of ${host.name} (${hostLabel(host)}) changed: nothing was sent.`,
               `- Now: ${fingerprintOf(line)}`,
-              '- Another machine may answer at this address.',
+              host.relay ? '- Another machine may answer behind the relay.' : '- Another machine may answer at this address.',
               '- If the server was reinstalled: Hosts… → Forget Host Key, then run again.',
             ].join('\n'),
           };
@@ -960,7 +961,9 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
         ...(placeHolder ? { placeHolder } : {}),
         ignoreFocusOut: true,
         validateInput: (v) => {
-          const probe = { name: 'n', hostname: 'h', user: 'u', port: 22, [field]: field === 'port' ? (v.trim() === '' ? 22 : Number(v)) : field === 'group' ? v : v };
+          // An empty relay answer means no relay (the setting itself refuses "relay": "").
+          if (field === 'relay' && v.trim() === '') return undefined;
+          const probe = { name: 'n', hostname: 'h', user: 'u', port: 22, [field]: field === 'port' ? (v.trim() === '' ? 22 : Number(v)) : v };
           return hostProblems(probe, field === 'name' ? others : []).find((p) => p.startsWith(`${field}:`));
         },
       });
@@ -1191,6 +1194,9 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
   }
 }
 
+/** The end of a connection's key: route kind, address and user, each after `\n` (forget() looks for `\n${pinKey}\n`). */
+const hostConnectionSuffix = (h: HostEntry): string => `\n${h.relay ? 'relay' : 'tcp'}\n${pinKeyOf(h)}\n${h.user}`;
+
 /** A host's route can't work yet (no relay set, a token missing): said with a button that fixes it. */
 class RouteError extends Error {
   constructor(readonly route: Extract<HostRoute, { kind: 'error' }>) {
@@ -1269,7 +1275,7 @@ export function registerRemoteHosts(context: vscode.ExtensionContext, pipeline: 
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(`${SECTION}.hosts`)) return;
       // A host removed or moved: its sessions close (an edited one reconnects on its next cell).
-      const now = new Set(configuredHosts().map((h) => `\n${pinKeyOf(h)}\n${h.user}`));
+      const now = new Set(configuredHosts().map(hostConnectionSuffix));
       f.closeWhere((id) => [...now].some((k) => id.endsWith(k)));
       f.refreshStatus();
       f.notify();

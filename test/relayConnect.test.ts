@@ -551,6 +551,7 @@ describe('md-runbook relay-connect', () => {
       [['--relay', r, '--name', 'Prod_EU'], /not a host name/, { MDRB_RELAY_TOKEN: TOKEN }],
       [['--relay', r, '--name', 'x'], /no token: give --token-file FILE or set MDRB_RELAY_TOKEN/],
       [['--relay', r, '--name', 'x'], /MDRB_RELAY_TOKEN: .*can't carry/, { MDRB_RELAY_TOKEN: 'a b' }],
+      [['--relay', r, '--name', 'x'], /MDRB_RELAY_TOKEN: the token is shorter than 24 characters/, { MDRB_RELAY_TOKEN: 'short-token-0123' }],
       [['--relay', r, '--relay', r, '--relay', r, '--name', 'x', '--token-file', 'a', '--token-file', 'b'], /2 --token-file for 3 --relay/],
       [['--relay', r, '--name', 'x', '--token-file', path.join(tmp, 'missing')], /can't read --token-file .*ENOENT/],
       [['--relay', r, '--name', 'x', '--token-file', tokenFile('empty', '\n')], /--token-file .*empty/],
