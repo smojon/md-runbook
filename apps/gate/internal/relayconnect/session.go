@@ -64,15 +64,17 @@ func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, t
 	// The relay pings each socket: nothing heard for twice its interval and more means it's gone.
 	ws.SetReadIdle(2*ping + r.idleSlack)
 
+	// The sessions file first: it exists before the relay-session line and before any client byte
+	// reaches sshd (the splice starts after it), so the gate never sees a session without it.
+	if file := r.writeSessionFile(sshd.LocalAddr(), base, client, short); file != "" {
+		defer r.removeSessionFile(file)
+	}
 	local := sshd.LocalAddr().String()
 	kv := []string{"relay", base, "session", short, "client", client, "local", local}
 	if ip == nil && claim != "" {
 		kv = append(kv, "client_dropped", "not an IP address")
 	}
 	r.log.event("relay-session", kv...)
-	if file := r.writeSessionFile(sshd.LocalAddr(), base, client, short); file != "" {
-		defer r.removeSessionFile(file)
-	}
 
 	started := time.Now()
 	up, down, why := r.splice(ctx, ws, sshd)

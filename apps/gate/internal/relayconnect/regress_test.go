@@ -3,11 +3,13 @@ package relayconnect
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,43 @@ import (
 
 	"github.com/smojon/md-runbook/apps/gate/internal/wsclient"
 )
+
+// The sessions file exists before the relay-session line and before sshd gets its first byte
+// (the gate reads it after login, which needs those bytes). macOS CI once read it between the
+// line and the file, when the line came first.
+func TestSessionFileBeforeFirstByte(t *testing.T) {
+	fr := newFakeRelay(t, false)
+	found := make(chan error, 1)
+	dirs := make(chan string, 1)
+	sshd := newSSHD(t, func(c net.Conn) {
+		dir := <-dirs
+		b := make([]byte, 1)
+		if _, err := c.Read(b); err != nil {
+			found <- err
+			return
+		}
+		ra := c.RemoteAddr().(*net.TCPAddr)
+		_, err := os.Stat(filepath.Join(dir, SessionFileName(ra.IP, ra.Port)))
+		found <- err
+		io.Copy(io.Discard, c)
+	})
+	h := newHarness(t, sshd.ln.Addr().String(), fr.url())
+	dirs <- h.r.sessionsDir
+	h.start(t)
+	ctl := recv(t, fr.ctl, "the control socket")
+	offer(t, ctl, newID(), "203.0.113.5")
+	a := recv(t, fr.accepts, "the data socket")
+	a.c.WriteMessage(wsclient.OpBinary, []byte("S"))
+	if err := recv(t, found, "sshd's first byte"); err != nil {
+		t.Fatalf("no sessions file when the first byte reached sshd: %v", err)
+	}
+	ev := h.log.waitEvent(t, "relay-session", 1)
+	host, port, _ := net.SplitHostPort(ev["local"])
+	p, _ := strconv.Atoi(port)
+	if _, err := os.Stat(filepath.Join(h.r.sessionsDir, SessionFileName(net.ParseIP(host), p))); err != nil {
+		t.Fatalf("no sessions file once relay-session is logged: %v", err)
+	}
+}
 
 // The relay's review fixes (pair-relay c5de340).
 
