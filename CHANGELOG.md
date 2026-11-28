@@ -31,11 +31,14 @@
 - **Upgrade:** a runbook signed with such a block no longer verifies: move the block below the
   front matter and sign it again.
 - **Hidden characters could be signed.** Before:
-  - bidi controls (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F) and invisible characters
-    (U+200B–U+200D, U+2060, U+FEFF) were signed in code;
+  - bidi controls (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069) and invisible
+    characters were signed in code;
   - so the code a reviewer saw could differ from the code that runs.
 - Now:
   - signing refuses them in bash blocks, runbook calls and fence lines;
+  - the invisible ones: U+00AD, U+180E, U+200B–U+200D, U+2060–U+2064, U+FE00–U+FE0F, U+FEFF,
+    U+3164 and tag characters (U+E0000–U+E007F);
+  - emoji keep working: a joiner between two emoji, a presentation selector after one;
   - lint warns about them. Write them as escapes, such as `$'\u202e'`.
 - **`md-runbook run --allowed-signers` didn't check what `gate.conf` adds.** Before:
   - a revoked or floored version ran, whatever its scopes or number of signers;

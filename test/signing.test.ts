@@ -26,6 +26,7 @@ import {
 } from '@md-runbook/core/signing';
 import { formatAttrs } from '@md-runbook/core/outputBlock';
 import { matchesSignedPattern } from '@md-runbook/core/signedPattern';
+import { shownText } from '@md-runbook/core/shownText';
 import { roundTrip } from './helpers';
 
 const fence = (info: string, body: string): string => '```' + info + '\n' + body + '\n```\n\n';
@@ -159,6 +160,23 @@ describe('signing: the manifest', () => {
     assert.ok(lint.some((p) => p.severity === 'warning' && p.line === 4 && /line 2 has U\+202E.*\(signing refuses it\)/.test(p.message)), JSON.stringify(lint));
     // Other text is fine: accents, emoji without joiners, prose with a bidi control.
     assert.deepEqual(errorsOf('Prose \u202e here.\n\n' + fence('bash', 'echo "café ✓ 🚀"')), []);
+    // The whole set, by code point (a tag character is astral), and emoji with joiners are fine.
+    const hidden: [string, string][] = [
+      ['؜', 'U+061C'],
+      ['­', 'U+00AD'],
+      ['᠎', 'U+180E'],
+      ['⁢', 'U+2062'],
+      ['︁', 'U+FE01'],
+      ['ㅤ', 'U+3164'],
+      ['\u{e0041}', 'U+E0041'],
+      ['a‍b', 'U+200D'],
+      ['a️', 'U+FE0F'],
+    ];
+    for (const [s, code] of hidden) assert.match(errorsOf(fence('bash', `echo "${s}"`)).join('\n'), new RegExp(`line 1 has ${code.replace('+', '\\+')}`), code);
+    for (const emoji of ['\u{1f469}‍\u{1f4bb} done', '❤️‍\u{1f525}', '⚠️ careful', '\u{1f469}\u{1f3fd}‍\u{1f4bb}'])
+      assert.deepEqual(errorsOf(fence('bash', `echo "${emoji}"`)), [], emoji);
+    // Messages show them escaped.
+    assert.equal(shownText('a​b﻿'), 'a\\u{200b}b\\u{feff}');
   });
 
   it('a fence inside the front matter is no cell and is refused: GitHub shows the front matter as a table (review, 2026-11-28)', () => {

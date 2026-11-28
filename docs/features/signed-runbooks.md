@@ -242,6 +242,8 @@ request there could miss them. Signing refuses them:
 - code fences indented 4 spaces or more;
 - bidi controls and invisible characters in a block, a call or a fence line, such as U+202E
   or U+200B. Write them as escapes (`$'\u202e'`).
+  - Emoji keep working. A joiner between two emoji (👩‍💻) and a presentation selector after one
+    (⚠️) are allowed.
 
 Lint also warns about a code block in the front matter, and about hidden characters.
 
