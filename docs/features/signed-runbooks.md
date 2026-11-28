@@ -234,6 +234,8 @@ GitHub's rendered view doesn't show some blocks as code that runs, so a reviewer
 request there could miss them. Signing refuses them:
 
 - a code block inside the front matter (GitHub shows the front matter as a table);
+- a front matter that ends with `...`, or a `---` line with more than spaces and tabs after
+  it. GitHub ends a front matter only at `---`, and shows it as text otherwise;
 - a bash block inside an HTML comment;
 - a bash block inside another HTML block, such as `<script>`, `<pre>`, or a `<div>` with no
   blank line after it;

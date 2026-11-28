@@ -436,6 +436,34 @@ function htmlBlockEnd(line: string, paragraph: boolean): ((l: string) => boolean
 }
 
 /**
+ * Where md-runbook and GitHub may read the front matter differently, and code inside it. md-runbook
+ * reads `---` on the first line up to the next `---` or `...` (blanks as JavaScript trims them:
+ * a no-break space too). GitHub shows a front matter closed by `---` as a table; one closed by
+ * `...` it doesn't read as front matter, so its YAML shows as text (review, 2026-11-28). So:
+ * a delimiter must be `---` and blanks or tabs, and a runnable fence anywhere up to either end is
+ * a problem (the parser makes no cell before md-runbook's end; GitHub shows none as code before
+ * its own). `end`: the last line of either front matter (0-based), -1 without one.
+ */
+export function frontMatterProblems(text: string): { end: number; problems: { line: number; message: string }[] } {
+  const lines = text.replace(/^﻿/, '').split(LINE_RE);
+  const problems: { line: number; message: string }[] = [];
+  if (lines[0]?.trimEnd() !== '---') return { end: -1, problems };
+  const plain = (l: string): boolean => /^---[ \t]*$/.test(l);
+  const md = frontMatterCloseLine(lines);
+  if (!plain(lines[0])) problems.push({ line: 0, message: "the front matter's first line has more than --- and blanks: GitHub may not read it as front matter; write --- alone" });
+  if (md >= 0 && !plain(lines[md]!))
+    problems.push({ line: md, message: `the front matter ends with "${shownText(lines[md]!.trim())}": GitHub ends it only at a line ---, so it shows the front matter as text; write --- instead` });
+  const gh = plain(lines[0]) ? lines.findIndex((l, i) => i > 0 && plain(l)) : -1;
+  const end = Math.max(md, gh);
+  for (let i = 1; i < end; i++) {
+    const f = matchFenceOpen(lines[i]!);
+    if (f && isRunnableFenceLang(langOf(f.info)))
+      problems.push({ line: i, message: 'a code block inside the front matter (as md-runbook or GitHub reads it): GitHub does not show it as code; move it below the closing ---' });
+  }
+  return { end, problems };
+}
+
+/**
  * Fences a reviewer reading the rendered file (a pull request on GitHub) would not see as code
  * that runs: a bash block inside an HTML comment or another HTML block (`<script>`, `<pre>`,
  * `<textarea>`, `<style>`, `<?…?>`, `<!X …>`, `<![CDATA[`, `<div>` up to a blank line), and fences
@@ -450,16 +478,11 @@ function hiddenFences(text: string): string[] {
   let html: ((l: string) => boolean) | undefined;
   /** The line before was a paragraph's (prose, not blank, no heading): a type 7 HTML block can't start. */
   let paragraph = false;
-  // The front matter is a table on GitHub: a fence in it (a YAML block scalar) is no code there.
-  // The parser makes no cell of it either; refused, so no older client signs or runs it.
-  const head = frontMatterCloseLine(text.replace(/^﻿/, '').split(LINE_RE));
+  // The front matter, as md-runbook or GitHub reads it: no code shows there (frontMatterProblems).
+  const fm = frontMatterProblems(text);
+  for (const p of fm.problems) problems.push(`line ${p.line + 1}: ${p.message}`);
   text.split(LINE_RE).forEach((line, i) => {
-    if (i <= head) {
-      const f = matchFenceOpen(line);
-      if (f && isRunnableFenceLang(langOf(f.info)))
-        problems.push(`line ${i + 1}: a code block inside the front matter (GitHub shows the front matter as a table, not as code): move it below the closing ---`);
-      return;
-    }
+    if (i <= fm.end) return;
     // CommonMark sees no fence in an HTML block: its end counts on every line, fenced or not.
     const inHtml = html !== undefined;
     const after = paragraph;

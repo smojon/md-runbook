@@ -27,7 +27,9 @@
   - GitHub shows the front matter as a table, so a reviewer didn't see it as code.
 - Now:
   - such a fence is no cell: it never runs;
-  - signing refuses it, and lint warns about it.
+  - signing refuses it, and lint warns about it;
+  - signing also refuses a front matter closed by `...`, or a `---` line with more than blanks:
+    GitHub reads those differently.
 - **Upgrade:** a runbook signed with such a block no longer verifies: move the block below the
   front matter and sign it again.
 - **Hidden characters could be signed.** Before:

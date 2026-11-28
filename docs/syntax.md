@@ -347,6 +347,10 @@ A code fence inside the front matter, such as in a `notes: |` block, is not a ce
 runs. GitHub shows the front matter as a table, not as code. Lint warns about such a fence, and
 signing refuses it.
 
+End the front matter with `---`. GitHub doesn't end it at `...`, and then shows its YAML as
+text. Lint warns about `...` and about other characters than blanks after `---`; signing refuses
+them.
+
 In session mode one bash and one PowerShell process live for the whole runbook. So `cd`,
 exported variables and `oc login` carry over between cells. `cmd` cells always run alone.
 

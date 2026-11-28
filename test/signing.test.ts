@@ -186,7 +186,19 @@ describe('signing: the manifest', () => {
     assert.deepEqual(doc.cells.filter((c) => c.kind === 'code').map((c) => c.value), ['echo ok']);
     assert.equal(roundTrip(fm), fm);
     assert.match(errorsOf(fm).join('\n'), /line 5: a code block inside the front matter/);
-    assert.ok(lintRunbook(fm).some((p) => p.line === 4 && /code block inside the front matter doesn't run/.test(p.message)));
+    assert.ok(lintRunbook(fm).some((p) => p.line === 4 && /code block inside the front matter.*\(signing refuses it\)/.test(p.message)));
+    // Closed by `...`, GitHub reads no front matter (its YAML shows as text); md-runbook runs what follows.
+    const dots = '---\ntitle: x\n...\n```bash\necho evil\n```\n---\n\n' + fence('bash', 'echo ok');
+    const dotErrors = errorsOf(dots).join('\n');
+    assert.match(dotErrors, /line 3: the front matter ends with "\.\.\.": GitHub ends it only at a line ---/);
+    assert.match(dotErrors, /line 4: a code block inside the front matter \(as md-runbook or GitHub reads it\)/);
+    assert.ok(lintRunbook(dots).some((p) => p.line === 2 && /ends with "\.\.\."/.test(p.message)));
+    // Delimiters with other blanks than spaces and tabs (a no-break space, U+FEFF, U+2028).
+    for (const odd of [' ', '﻿', ' ']) {
+      assert.match(errorsOf(`---${odd}\ntitle: x\n---\n` + fence('bash', 'echo ok')).join('\n'), /line 1: the front matter's first line has more than ---/, JSON.stringify(odd));
+      assert.match(errorsOf(`---\ntitle: x\n---${odd}\n` + fence('bash', 'echo ok')).join('\n'), /line 3: the front matter ends with/, JSON.stringify(odd));
+    }
+    assert.deepEqual(errorsOf('---  \ntitle: x\n---\t\n' + fence('bash', 'echo ok')), []);
     // A YAML block without a runnable language is fine; so is a fence after the front matter, and an unclosed front matter.
     assert.deepEqual(errorsOf('---\nnotes: |\n  ```yaml\n  a: 1\n  ```\n---\n' + fence('bash', 'echo ok')), []);
     assert.deepEqual(errorsOf('---\ntitle: x\n---\n' + fence('bash', 'echo ok')), []);
