@@ -103,7 +103,8 @@ forward() {
     wait "$pf_pid" 2>/dev/null || true
     sleep 3
   fi
-  k port-forward "pod/$pod" "$1:2222" > "$work/pf-$1.log" 2>&1 &
+  # kubectl itself, not the function k: $! must be kubectl's pid, for the kill above.
+  kubectl -n "$ns" port-forward "pod/$pod" "$1:2222" > "$work/pf-$1.log" 2>&1 &
   pf_pid=$!
   for _ in $(seq 1 30); do
     grep -q "Forwarding from 127.0.0.1:$1" "$work/pf-$1.log" && { port=$1; return 0; }
