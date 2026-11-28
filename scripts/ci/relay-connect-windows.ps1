@@ -5,10 +5,11 @@
 #   - the Go connector (md-runbook-relay-connect.exe) registered there as ci-win, splicing to sshd;
 #   - the command line installed by `npm install -g` from its package, as a user has it;
 #   - ssh.exe with each ProxyCommand form: `cmd /d /c md-runbook …`, node.exe + cli.js (also a
-#     quoted path with a space), `--token-file ~/…`, `%%`; a wrong host key must fail. The forms
-#     the docs advise against (bare md-runbook, md-runbook.cmd, %USERPROFILE%) are run and their
-#     outcome recorded: that is what the docs say about them.
-# All cases run, then a table goes to the job summary; a "must" case that went wrong fails the step.
+#     quoted path with a space, and with /), md-runbook.cmd, `--token-file ~/…`, `%%`, 1 MB each
+#     way; a wrong host key, a bare `md-runbook` (CreateProcessW finds no .exe) and %USERPROFILE%
+#     (ssh: unknown key %U) must fail. Each is a sentence of the docs.
+# All cases run, then a table goes to the job summary (with how the relay saw each session end);
+# a case that went otherwise fails the step.
 param([Parameter(Mandatory)][string]$Connector)
 $ErrorActionPreference = 'Stop'
 
@@ -131,6 +132,10 @@ Copy-Item $node (Join-Path $spaced 'node.exe')
 $spacedNode = Join-Path $spaced 'node.exe'
 
 # ---- the cases ----
+function Get-RelayCloses {
+  (Read-Shared (Join-Path $w 'relay.log')) -split "`r?`n" | Where-Object { $_ -match '"event":"close"' } |
+    ForEach-Object { if ($_ -match '"why":"([^"]*)"') { $Matches[1] } else { '?' } }
+}
 function Get-Proxies { @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match 'relay-connect' }) }
 $results = [Collections.Generic.List[object]]::new()
 
@@ -169,14 +174,19 @@ function Case {
   Write-Host ''
   Write-Host "=== $Label ($Expect)"
   if ($Proxy) { Write-Host "ProxyCommand=$Proxy" }
+  $closesBefore = @(Get-RelayCloses).Count
   $r = Invoke-Ssh -Target $target -Command $Command -KnownHosts $KnownHosts -Stdin $Stdin
   $worked = $r.Code -eq '0' -and $r.Out -match $OutPattern
   # A proxy still running 10 s after ssh ended.
   $left = 0
+  $relayClose = ''
   if ($Proxy) {
     for ($i = 0; $i -lt 10 -and (Get-Proxies).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
     $left = (Get-Proxies).Count
     Get-Proxies | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    # How the relay saw the session end: "client closed" (1000) or "client closed 1006" (cut).
+    Start-Sleep -Milliseconds 500
+    $relayClose = (@(Get-RelayCloses) | Select-Object -Skip $closesBefore) -join '; '
   }
   $ok = switch ($Expect) {
     'pass' { $worked -and $left -eq 0 }
@@ -184,11 +194,11 @@ function Case {
     default { $true }
   }
   $outShown = if ($r.Out.Length -gt 300) { $r.Out.Substring(0, 120) + " … ($($r.Out.Length) chars) … " + $r.Out.Substring($r.Out.Length - 120) } else { $r.Out }
-  Write-Host "exit: $($r.Code) in $($r.Seconds) s; proxies left running: $left; worked: $worked"
+  Write-Host "exit: $($r.Code) in $($r.Seconds) s; proxies left running: $left; worked: $worked; relay: $relayClose"
   Write-Host "--- stdout"; Write-Host $outShown.Trim()
   Write-Host "--- stderr"; Write-Host $r.Err.Trim()
   $firstErr = ($r.Err -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
-  $results.Add([pscustomobject]@{ Case = $Label; Expect = $Expect; Exit = $r.Code; Worked = $worked; Left = $left; Ok = $ok; Stderr = "$firstErr" })
+  $results.Add([pscustomobject]@{ Case = $Label; Expect = $Expect; Exit = $r.Code; Worked = $worked; Left = $left; Ok = $ok; Relay = $relayClose; Stderr = "$firstErr" })
 }
 
 $rc = "relay-connect --relay $relayUrl --name ci-win"
@@ -199,9 +209,9 @@ Case -Label 'direct (no relay, the control)' -Expect pass -Direct @('-p', '2222'
 Case -Label 'cmd /d /c md-runbook' -Expect pass -Proxy "cmd /d /c md-runbook $rc $tf"
 Case -Label 'node.exe cli.js' -Expect pass -Proxy "$node $cli $rc $tf"
 Case -Label 'node.exe cli.js, quoted path with a space' -Expect pass -Proxy "`"$spacedNode`" $cli $rc $tf"
-Case -Label 'node.exe cli.js, forward slashes' -Expect record -Proxy "$($node -replace '\\', '/') $($cli -replace '\\', '/') $rc $tf"
+Case -Label 'node.exe cli.js, forward slashes' -Expect pass -Proxy "$($node -replace '\\', '/') $($cli -replace '\\', '/') $rc $tf"
 Case -Label 'node.exe cli.js, --token-file ~/relay%%token' -Expect pass -Proxy "$node $cli $rc --token-file ~/relay%%token"
-Case -Label 'cmd /d /c md-runbook, --token-file ~/relay%%token' -Expect record -Proxy "cmd /d /c md-runbook $rc --token-file ~/relay%%token"
+Case -Label 'cmd /d /c md-runbook, --token-file ~/relay%%token' -Expect pass -Proxy "cmd /d /c md-runbook $rc --token-file ~/relay%%token"
 Case -Label 'cmd /d /c md-runbook, 20000 lines out' -Expect pass -Proxy "cmd /d /c md-runbook $rc $tf" `
   -Command 'for /l %i in (1,1,20000) do @echo line-%i' -OutPattern 'line-20000'
 Case -Label 'direct, 20000 lines in (the control)' -Expect pass -Direct @('-p', '2222', "$user@127.0.0.1") `
@@ -212,15 +222,15 @@ Case -Label 'cmd /d /c md-runbook, wrong host key' -Expect fail -Proxy "cmd /d /
   -KnownHosts $wrongKh -ErrPattern 'REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed'
 Case -Label 'node.exe cli.js, wrong host key' -Expect fail -Proxy "$node $cli $rc $tf" `
   -KnownHosts $wrongKh -ErrPattern 'REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed'
-Case -Label 'bare md-runbook' -Expect record -Proxy "md-runbook $rc $tf"
-Case -Label 'md-runbook.cmd' -Expect record -Proxy "md-runbook.cmd $rc $tf"
-Case -Label 'node.exe cli.js, --token-file %USERPROFILE%/...' -Expect record -Proxy "$node $cli $rc --token-file %USERPROFILE%/.config/md-runbook/relay-token"
+Case -Label 'bare md-runbook' -Expect fail -Proxy "md-runbook $rc $tf" -ErrPattern 'CreateProcessW failed error:2'
+Case -Label 'md-runbook.cmd' -Expect pass -Proxy "md-runbook.cmd $rc $tf"
+Case -Label 'node.exe cli.js, --token-file %USERPROFILE%/...' -Expect fail -Proxy "$node $cli $rc --token-file %USERPROFILE%/.config/md-runbook/relay-token" -ErrPattern 'unknown key %U'
 
 # ---- the table ----
-$table = @('| Case | Expected | Exit | Worked | Proxies left | Result | First stderr line |', '| --- | --- | --- | --- | --- | --- | --- |')
+$table = @('| Case | Expected | Exit | Worked | Proxies left | Relay saw | Result | First stderr line |', '| --- | --- | --- | --- | --- | --- | --- | --- |')
 foreach ($r in $results) {
   $res = if ($r.Ok) { 'ok' } else { '**FAILED**' }
-  $table += "| $($r.Case) | $($r.Expect) | $($r.Exit) | $($r.Worked) | $($r.Left) | $res | $($r.Stderr -replace '\|', '/') |"
+  $table += "| $($r.Case) | $($r.Expect) | $($r.Exit) | $($r.Worked) | $($r.Left) | $($r.Relay) | $res | $($r.Stderr -replace '\|', '/') |"
 }
 Write-Host ''
 $table | ForEach-Object { Write-Host $_ }
