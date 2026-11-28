@@ -208,8 +208,8 @@ to the same relays, and the relay pairs the two.
 ### The relays
 
 1. Run each relay in pairing mode: [Pairing mode](../../apps/relay/README.md#pairing-mode).
-2. Make a connector token for each relay: `printf 'mdrbc-%s\n' "$(openssl rand -hex 32)" > token1`,
-   then `token2`.
+2. Make a connector token for each relay: `printf 'mdrbc-%s\n' "$(openssl rand -hex 32)" > token-1`,
+   then `token-2`.
 3. Add each token's line to its own relay's `RELAY_CONNECTORS_FILE`: `prod-eu mdrbc-…
    198.51.100.0/24`. The third field is the cluster's egress range: always set it.
 4. Give each person a client token in `RELAY_CLIENTS_FILE`, for the names they need. Hand out
@@ -232,7 +232,7 @@ to the same relays, and the relay pairs the two.
 
 ```sh
 ns="-n md-runbook-ops"
-kubectl $ns create secret generic md-runbook-ops-relay --from-file=token1 --from-file=token2
+kubectl $ns create secret generic md-runbook-ops-relay --from-file=token-1 --from-file=token-2
 # In your copy: the relays (MDRB_RELAY_URLS), their token files (MDRB_RELAY_TOKEN_FILES), the
 # name (MDRB_RELAY_NAME), the image.
 kubectl $ns patch deployment md-runbook-ops --patch-file relay-connector.yaml
