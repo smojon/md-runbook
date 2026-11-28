@@ -585,6 +585,37 @@ its gate tokens. Give each gate its own token:
 More in
 [signed runbooks](../../docs/features/signed-runbooks.md#run-reports-from-the-gate).
 
+## Through the relay
+
+An ops host can dial out to md-runbook's relay instead of opening a port
+([through our own relay](../../docs/features/ops-outbound.md#through-our-own-relay)). Then sshd
+sees `md-runbook-relay-connect` on a 127.x address, not the client.
+
+For each session, the connector writes a file in `relay_sessions =` (default
+`/run/md-runbook-relay`). It holds the client address the relay names. For a login from 127.x
+or `::1`, the gate reads that session's file and logs on every line:
+
+```json
+"client":"127.83.4.17","via":"relay","relay_client":"203.0.113.5","relay":"wss://relay1.example.net","relay_session":"Ab3dEf9h"
+```
+
+**`relay_client` is a claim**, the relay's word. It is in the log only:
+- `client` stays sshd's address: run reports and every check use it;
+- `from=` in `authorized_keys` and sshd's penalties see 127.x too;
+- the gate decides nothing from the file.
+
+**The gate skips a file it doesn't trust**, with one `notice` event that says why:
+- over 4 KiB;
+- a link, a FIFO or another file that isn't a regular one;
+- malformed JSON, or a client that isn't an IP address;
+- older than 10 minutes.
+
+**Mount the folder read-only for the gate's account.**
+- Blocks run as that account: they could forge the file.
+- If the account can write the folder or the file, the gate skips it, with a notice.
+- The stock Kubernetes patch mounts it read-only
+  ([relay-connector.yaml](../ops/kubernetes/relay-connector.yaml)).
+
 ## Build and test
 
 The Go module is this folder: `cmd/md-runbook-gate` and `internal/…`, standard library only.

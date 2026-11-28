@@ -26,6 +26,9 @@ type Logger struct {
 	// CA: the fingerprint of the CA that signed the login's SSH certificate, "" for a plain key.
 	// On every line as cert_ca: who is that CA's word (several CAs could name the same person).
 	CA string
+	// Claim: pairs on every line after client and cert_ca, for a login through md-runbook's relay
+	// ("via":"relay","relay_client":…): what the relay says, logged only (gate's relayclaim.go).
+	Claim []string
 
 	mu sync.Mutex
 	sl *syslog.Writer
@@ -35,7 +38,7 @@ type Logger struct {
 func Now() string { return time.Now().UTC().Format("2006-01-02T15:04:05Z") }
 
 // Line is an event as one JSON line: time, account, who, client, cert_ca (for a certificate
-// login), then the pairs (KEY, VALUE, ...).
+// login), the relay's claim (Claim), then the pairs (KEY, VALUE, ...).
 func (l *Logger) Line(kv ...string) string {
 	var b strings.Builder
 	b.WriteString(`{"time":"` + Now() + `"`)
@@ -44,6 +47,9 @@ func (l *Logger) Line(kv ...string) string {
 	b.WriteString(`,"client":` + textutil.JSON(l.Client))
 	if l.CA != "" {
 		b.WriteString(`,"cert_ca":` + textutil.JSON(l.CA))
+	}
+	for i := 0; i+1 < len(l.Claim); i += 2 {
+		b.WriteString(`,"` + l.Claim[i] + `":` + textutil.JSON(l.Claim[i+1]))
 	}
 	for i := 0; i+1 < len(kv); i += 2 {
 		b.WriteString(`,"` + kv[i] + `":` + textutil.JSON(kv[i+1]))

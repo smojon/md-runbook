@@ -163,6 +163,22 @@ func TestCellsRunner(t *testing.T) {
 	}
 }
 
+func TestRelaySessions(t *testing.T) {
+	c, err := read(t, "")
+	if err != nil || c.RelaySessions != "/run/md-runbook-relay" {
+		t.Errorf("default: %q %v", c.RelaySessions, err)
+	}
+	c, err = read(t, "relay_sessions = /run/relay\n")
+	if err != nil || c.RelaySessions != "/run/relay" {
+		t.Errorf("read: %q %v", c.RelaySessions, err)
+	}
+	for _, text := range []string{"relay_sessions =\n", "relay_sessions = run/relay\n"} {
+		if _, err := read(t, text); err == nil || !strings.Contains(err.Error(), "expected an absolute folder") {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+}
+
 func TestAbsoluteList(t *testing.T) {
 	for s, ok := range map[string]bool{
 		"/usr/bin:/bin": true, "/x": true, "": false, "/usr/bin::/bin": false, "bin:/usr/bin": false, "/usr/bin:": false, ":/bin": false,

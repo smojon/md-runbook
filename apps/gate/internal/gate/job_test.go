@@ -396,6 +396,14 @@ func TestParseOwnPod(t *testing.T) {
 	if _, img, err := parseOwnPod(pod(`{"name":"main","image":"md-runbook-ops:ci"}`)); err != nil || img != "md-runbook-ops:ci" {
 		t.Errorf("only one: %q %v", img, err)
 	}
+	// relay-connector.yaml's second container, listed first, with its own image: the Jobs get ops's.
+	two := `{"kind":"Pod","metadata":{"name":"ops-1","uid":"u-1"},"spec":{"containers":[` +
+		`{"name":"relay-connect","image":"ghcr.io/smojon/md-runbook-ops:0.36.0"},{"name":"ops","image":"ghcr.io/smojon/md-runbook-ops:0.35.0"}]},` +
+		`"status":{"containerStatuses":[{"name":"relay-connect","imageID":"ghcr.io/smojon/md-runbook-ops@sha256:` + strings.Repeat("b", 64) + `"},` +
+		`{"name":"ops","imageID":"ghcr.io/smojon/md-runbook-ops@sha256:` + strings.Repeat("a", 64) + `"}]}}`
+	if _, img, err := parseOwnPod([]byte(two)); err != nil || img != "ghcr.io/smojon/md-runbook-ops@sha256:"+strings.Repeat("a", 64) {
+		t.Errorf("with relay-connect: %q %v", img, err)
+	}
 	for name, out := range map[string][]byte{
 		"two, none ops": pod(`{"name":"a","image":"a:1"},{"name":"b","image":"b:1"}`),
 		"odd image":     pod(`{"name":"ops","image":"a b"}`),

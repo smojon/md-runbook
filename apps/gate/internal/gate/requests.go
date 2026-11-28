@@ -493,6 +493,9 @@ func (g *Gate) emitRun(rid, cell, code, nonce, kube string, hasKube bool) {
 	}
 	if hasKube {
 		who := `"account":` + textutil.JSON(g.account) + `,"who":` + textutil.JSON(g.who) + `,"client":` + textutil.JSON(g.client)
+		for i := 0; i+1 < len(g.log.Claim); i += 2 {
+			who += `,"` + g.log.Claim[i] + `":` + textutil.JSON(g.log.Claim[i+1])
+		}
 		b.WriteString("__mdrb_kw=" + textutil.SQ(kube) + "\n__mdrb_who=" + textutil.SQ(who) + "\n")
 		// kubectl's current context with the cell's environment (env.KUBECONFIG) and folder; the
 		// name as logged keeps only the characters a context name has.

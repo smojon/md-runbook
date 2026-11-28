@@ -387,6 +387,9 @@ func (g *Gate) identify() {
 	if g.cert != nil {
 		g.log.CA = g.cert.CA
 	}
+	// Through md-runbook's relay (a login from 127.x): who the relay says the client is, in the
+	// log only (relayclaim.go).
+	g.relayClaim()
 	// This program's path as sh found it: argv[0], or for a bare name its place in the PATH (a
 	// script's $0 was that path).
 	g.self = os.Args[0]

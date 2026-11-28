@@ -69,6 +69,10 @@ type Config struct {
 	// job_audit_who = yes: the Job's kubectl impersonates its own service account, with who in
 	// the user extra md-runbook.dev/operator, so that the Kubernetes audit log names the person.
 	JobAuditWho bool
+	// The folder where md-runbook-relay-connect writes a file per relay session (its
+	// MDRB_RELAY_SESSIONS_DIR): for a login from 127.x, the gate logs the client the relay names.
+	// A claim, logged only: it decides nothing.
+	RelaySessions string
 }
 
 // Isolations are the values of isolation =.
@@ -159,6 +163,7 @@ func Defaults() Config {
 		MemoryLimit:     "512",
 		Isolation:       "auto",
 		CellsRunner:     "local",
+		RelaySessions:   "/run/md-runbook-relay",
 	}
 }
 
@@ -282,6 +287,11 @@ func (c *Config) Read(r io.Reader, name string) error {
 			default:
 				return fmt.Errorf("job_audit_who = %s: expected yes or no", v)
 			}
+		case "relay_sessions":
+			if v == "" || v[0] != '/' {
+				return fmt.Errorf("relay_sessions = %s: expected an absolute folder", v)
+			}
+			c.RelaySessions = v
 		default:
 			return fmt.Errorf("%s: unknown setting %q", name, k)
 		}

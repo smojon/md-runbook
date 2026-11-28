@@ -117,6 +117,7 @@ func (r *Runner) Run(ctx context.Context) {
 	case <-time.After(shutdownWait):
 	}
 	r.removeSessionFiles()
+	r.log.flush()
 	r.log.event("stop", "name", r.cfg.Name)
 }
 

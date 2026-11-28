@@ -256,6 +256,66 @@ func TestLimitedLog(t *testing.T) {
 	}
 }
 
+// flush: each key's count of events left out since its last line, on the last one left out;
+// nothing for a key with none.
+func TestLimitedLogFlush(t *testing.T) {
+	var buf syncBuffer
+	l := &logger{w: &buf, every: time.Hour}
+	l.limited("k", "relay-message-ignored", "t", "a")
+	l.limited("k", "relay-message-ignored", "t", "b")
+	l.limited("k", "relay-message-ignored", "t", "c")
+	l.limited("quiet", "relay-session-refused", "why", "busy")
+	l.flush()
+	ev := buf.events("relay-message-ignored")
+	if len(ev) != 2 || ev[1]["t"] != "c" || ev[1]["suppressed"] != "2" || len(buf.events("relay-session-refused")) != 1 {
+		t.Fatalf("%s", buf.String())
+	}
+	l.flush()
+	if n := len(buf.events("relay-message-ignored")); n != 2 {
+		t.Fatalf("flushed twice: %s", buf.String())
+	}
+}
+
+// Failed sessions are limited per relay and status: a 404 isn't hidden by a 410 burst. At the
+// stop, the count left out is logged before the stop event.
+func TestSessionFailedLimitedPerStatusAndFlushedAtStop(t *testing.T) {
+	fr := newFakeRelay(t, false)
+	setStatus := func(s int) {
+		fr.mu.Lock()
+		fr.acceptStatus = s
+		fr.mu.Unlock()
+	}
+	setStatus(http.StatusGone)
+	sshd := newSSHD(t, nil)
+	h := newHarness(t, sshd.ln.Addr().String(), fr.url())
+	h.start(t)
+	ctl := recv(t, fr.ctl, "the control socket")
+	offer(t, ctl, newID(), "203.0.113.5")
+	h.log.waitEvent(t, "relay-session-failed", 1)
+	recv(t, sshd.closed, "sshd closed")
+	setStatus(http.StatusNotFound)
+	offer(t, ctl, newID(), "203.0.113.5")
+	if ev := h.log.waitEvent(t, "relay-session-failed", 2); !strings.Contains(ev["why"], "404") {
+		t.Fatalf("%v", ev)
+	}
+	recv(t, sshd.closed, "sshd closed")
+	setStatus(http.StatusGone)
+	offer(t, ctl, newID(), "203.0.113.5")
+	recv(t, sshd.closed, "sshd closed")
+	if n := len(h.log.events("relay-session-failed")); n != 2 {
+		t.Fatalf("the second 410 wasn't limited:\n%s", h.log.String())
+	}
+	h.stop(t)
+	ev := h.log.events("relay-session-failed")
+	if len(ev) != 3 || ev[2]["suppressed"] != "1" || !strings.Contains(ev[2]["why"], "410") {
+		t.Fatalf("%s", h.log.String())
+	}
+	lines := strings.Split(strings.TrimSpace(h.log.String()), "\n")
+	if !strings.Contains(lines[len(lines)-1], `"event":"stop"`) {
+		t.Fatalf("stop isn't last:\n%s", h.log.String())
+	}
+}
+
 // Fields by their exact names: "T" or "ID" are not t or id.
 func TestParseMessageCaseSensitive(t *testing.T) {
 	m, ok := parseMessage([]byte(`{"t":"x","T":"session"}`))

@@ -48,9 +48,10 @@ func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, t
 		// Only this session is dropped (sshd closes); the control socket goes on.
 		// Never the 5-minute wait: that is for control-socket handshakes. A 404 here is a late
 		// accept: the relay gave the session to another connector of the name (no pong in time).
-		why := err.Error()
+		why, kind := err.Error(), "error"
 		var he *wsclient.HandshakeError
 		if errors.As(err, &he) {
+			kind = strconv.Itoa(he.Status)
 			switch he.Status {
 			case http.StatusGone:
 				why = "the session ended before it paired (410: the client left or waited too long)"
@@ -59,7 +60,8 @@ func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, t
 			}
 		}
 		sshd.Close() // before the line
-		r.log.limited("session-failed", "relay-session-failed", "relay", base, "session", short, "client", client, "why", why)
+		// Limited per relay and status: a burst of 410s from one relay hides no other failure.
+		r.log.limited("session-failed-"+base+"-"+kind, "relay-session-failed", "relay", base, "session", short, "client", client, "why", why)
 		return
 	}
 	defer ws.Close()

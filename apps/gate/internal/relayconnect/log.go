@@ -26,6 +26,8 @@ type logger struct {
 type limit struct {
 	last       time.Time
 	suppressed int
+	name       string   // the event's name
+	kv         []string // the fields of the last one left out
 }
 
 // MaxValue: a value from the network (an error, a relay's word) is cut to this many bytes.
@@ -79,14 +81,34 @@ func (l *logger) limited(key, name string, kv ...string) {
 	}
 	if !e.last.IsZero() && now.Sub(e.last) < every {
 		e.suppressed++
+		e.name, e.kv = name, kv
 		l.mu.Unlock()
 		return
 	}
 	n := e.suppressed
-	e.last, e.suppressed = now, 0
+	e.last, e.suppressed, e.kv = now, 0, nil
 	l.mu.Unlock()
 	if n > 0 {
 		kv = append(kv, "suppressed", strconv.Itoa(n))
 	}
 	l.event(name, kv...)
+}
+
+// flush logs, for each key with events left out since its last line, the last one left out, its
+// suppressed the number left out (that one among them). Run calls it before the stop event: the
+// counts would be lost otherwise.
+func (l *logger) flush() {
+	l.mu.Lock()
+	var pending []*limit
+	for _, e := range l.seen {
+		if e.suppressed > 0 {
+			c := *e
+			pending = append(pending, &c)
+			e.suppressed, e.kv = 0, nil
+		}
+	}
+	l.mu.Unlock()
+	for _, e := range pending {
+		l.event(e.name, append(append([]string(nil), e.kv...), "suppressed", strconv.Itoa(e.suppressed))...)
+	}
 }
