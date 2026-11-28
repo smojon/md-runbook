@@ -51,6 +51,9 @@ export async function saveIfOpen(uri: vscode.Uri): Promise<void> {
   if (doc?.isDirty) await doc.save();
 }
 
+/** mdRunbook.signing.allowedSigners, with ~ expanded ('' when not set). */
+const allowedSigners = (): string => vscode.workspace.getConfiguration('mdRunbook').get<string>('signing.allowedSigners', '').trim().replace(/^~(?=$|[\\/])/, os.homedir());
+
 async function pickKey(): Promise<string | undefined> {
   const configured = vscode.workspace.getConfiguration('mdRunbook').get<string>('signing.key', '').trim();
   if (configured) return configured.replace(/^~(?=$|[\\/])/, os.homedir());
@@ -80,31 +83,50 @@ async function signRunbook(uri?: unknown): Promise<void> {
   // the file: a pull request could loosen a pattern there (review, 2026-11-28).
   let key: string | undefined;
   let prev: typeof found;
+  // A block whose manifest can't be read counts as one that doesn't verify.
+  const damaged = !found && /<!-- md-runbook:signature\b/.test(text);
+  let trusted = false;
   if (prevBlock && found) {
-    const allowed = vscode.workspace.getConfiguration('mdRunbook').get<string>('signing.allowedSigners', '').trim().replace(/^~(?=$|[\\/])/, os.homedir());
-    let trusted = allowed !== '' && (await checkSigner(text, allowed)).signer !== undefined;
+    trusted = allowedSigners() !== '' && (await checkSigner(text, allowedSigners())).signer !== undefined;
     if (!trusted) {
       key = await pickKey();
       if (!key) return;
       trusted = await signedByKey(prevBlock.manifest, allSignatures(prevBlock), key);
     }
-    if (trusted) prev = found;
-    else {
-      const go = await vscode.window.showWarningMessage(
-        "md-runbook: the old signature can't be verified",
-        {
-          modal: true,
-          detail:
-            [
-              '- Not by your key, nor by a signer in mdRunbook.signing.allowedSigners.',
-              '- Its name, version, scopes and patterns are not used: you give them again.',
-              '- The version starts at 1: servers that saw a higher one refuse it.',
-            ].join('\n'),
-        },
-        'Sign as New',
-      );
-      if (go !== 'Sign as New') return;
-    }
+  }
+  if (trusted && found) {
+    // A signature proves who signed that manifest, not that it is this runbook's: a pasted block
+    // (another runbook's, or this one's before a pattern was tightened) verifies too. So what is
+    // kept is shown before signing (review of the signing fixes, 2026-11-28).
+    const go = await vscode.window.showInformationMessage(
+      `md-runbook: sign ${found.name} again, as version ${found.version + 1}?`,
+      {
+        modal: true,
+        detail: [
+          `- Scopes: ${found.scopes.length ? found.scopes.join(' ') : 'none'}`,
+          ...Object.entries(found.patterns).map(([p, re]) => `- ${p}: ${re}`),
+          '- Kept from the old signature. Check they are this runbook’s.',
+        ].join('\n'),
+      },
+      'Sign',
+      'Sign as New',
+    );
+    if (go === undefined) return;
+    if (go === 'Sign') prev = found;
+  } else if (prevBlock || damaged) {
+    const go = await vscode.window.showWarningMessage(
+      "md-runbook: the old signature can't be verified",
+      {
+        modal: true,
+        detail: [
+          damaged ? '- Its manifest can’t be read.' : '- Not by your key, nor by a signer in mdRunbook.signing.allowedSigners.',
+          '- Its name, version, scopes and patterns are not used: you give them again.',
+          '- The version starts at 1: servers that saw a higher one refuse it.',
+        ].join('\n'),
+      },
+      'Sign as New',
+    );
+    if (go !== 'Sign as New') return;
   }
 
   // First signing: the name and where it may run. Later ones keep them and count the version up.
@@ -229,10 +251,28 @@ async function cosignRunbook(uri?: unknown): Promise<void> {
       { modal: true },
     );
   }
+  // Only a signature by a trusted signer is co-signed: a pull request could edit the manifest (a
+  // looser pattern), breaking the author's signature (review of the signing fixes, 2026-11-28).
+  const allowed = allowedSigners();
+  if (allowed === '') return void vscode.window.showErrorMessage('md-runbook: to co-sign, set mdRunbook.signing.allowedSigners (your team’s signers): only a signature by one of them is co-signed.', { modal: true });
+  const by = await checkSigner(text, allowed);
+  if (by.signer === undefined) {
+    return void vscode.window.showErrorMessage(
+      by.cantCheck ? `md-runbook: ${by.cantCheck}.` : 'md-runbook: this runbook’s signature is not by a signer in mdRunbook.signing.allowedSigners, so there is nothing to co-sign.',
+      { modal: true },
+    );
+  }
   const m = parseManifest(block.manifest);
   const go = await vscode.window.showInformationMessage(
-    `md-runbook: co-sign ${m.name} version ${m.version}, signed by ${signerNames(block).join(', ')}? Your signature says you reviewed these ${m.cells.length} block${m.cells.length === 1 ? '' : 's'}.`,
-    { modal: true },
+    `md-runbook: co-sign ${m.name} version ${m.version}, signed by ${by.signer}?`,
+    {
+      modal: true,
+      detail: [
+        `- Your signature says you reviewed these ${m.cells.length} block${m.cells.length === 1 ? '' : 's'}.`,
+        `- Scopes: ${m.scopes.length ? m.scopes.join(' ') : 'none'}`,
+        ...Object.entries(m.patterns).map(([p, re]) => `- ${p}: ${re}`),
+      ].join('\n'),
+    },
     'Co-sign',
   );
   if (go !== 'Co-sign') return;

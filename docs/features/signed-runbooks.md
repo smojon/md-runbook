@@ -74,16 +74,26 @@ Sign in VS Code or on the command line for that check.
   sign on the command line (it asks), or through the agent in VS Code.
 - **Signing again** keeps the name, scopes and patterns and counts the version up. Options given
   now win. `--expires` is not carried over.
-  - It keeps them only when the old signature verifies. It must be by the key signing now, or
-    by a signer in `--allowed-signers FILE` (in VS Code: `mdRunbook.signing.allowedSigners`).
-  - Otherwise it says so and keeps nothing. It doesn't sign without `--name`: give `--name`,
-    `--scope` and `--pattern` again. The version starts at 1 unless you give `--version`.
-  - Anyone can edit the manifest in the file. A pull request could loosen a pattern there, and
-    a signing workflow would then sign it.
+  - It keeps them only from a signature that verifies. It must be by the key signing now, or by
+    a signer in `--allowed-signers FILE` (in VS Code: `mdRunbook.signing.allowedSigners`).
+  - Anyone can edit the signature block in the file, or paste another one. A signature proves
+    who signed that manifest, not that it is this runbook's.
+  - With `--name`, the old signature must be for that name. With `--out`, it must also not be
+    older than the copy there.
+  - Otherwise it says so and keeps nothing. Without `--name` or a signed `--out` copy, it doesn't
+    sign then: give `--name`, `--scope` and `--pattern` again.
+  - A damaged signature block counts as one that doesn't verify.
+  - Without `--name` or `--out`, nothing ties the old block to the file. It is used, and the
+    output says so. VS Code shows the scopes and patterns it keeps, and asks first.
   - The result lists the scopes and patterns signed.
-- Signing an unsigned source into a signed copy (`--out signed/deploy.md`) counts on from that
-  copy's version. It does so when it is the same runbook (the same signed name), and the result
-  line says so: `version 3 (previous: 2 in signed/deploy.md)`.
+- **Signing into a signed copy** (`--out signed/deploy.md`): that copy is the reference, when its
+  signature verifies and it has the same name (or `--name` isn't given).
+  - Its name, scopes and patterns are kept, and the version counts on from it. The result line
+    says so: `version 3 (previous: 2 in signed/deploy.md)`.
+  - A copy for another name doesn't count: the version then starts at 1, unless the source's own
+    signature counts.
+  - With no copy there yet, the source's own signature isn't used: give `--name`, `--scope` and
+    `--pattern`.
   - A `--version` that isn't above the copy's is signed as asked, with a note. Servers and team
     libraries that saw the copy's version refuse a lower or equal one.
 - `verify` prints what the signature covers, the manifest's sha256, and any block changed since
@@ -112,10 +122,17 @@ Instead, under **Settings → Environments**, make an environment such as `runbo
 - **Deployment branches and tags:** *Protected branches only*, or *Selected branches* with your
   release branch;
 - **Required reviewers:** the people who release runbooks, with **Prevent self-review**;
+- **Allow administrators to bypass configured protection rules:** off;
 - **Environment secrets:** the key, as `RUNBOOK_SIGNING_KEY`.
 
 Only jobs that name the environment get its secrets, after a reviewer approves them
-([Deployments and environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)).
+([Deployments and environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)). Two
+defaults matter here:
+
+- "If no branch protection rules are defined for any branch in the repository, then all branches
+  can deploy" ([source](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)). So protect the release branch.
+- "By default, administrators can bypass the protection rules"
+  ([source](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)). So turn that off.
 
 ```yaml
 jobs:
@@ -126,20 +143,29 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # The published copies, which only this workflow writes: the reference for each runbook.
+      - uses: actions/checkout@v4
+        with:
+          ref: signed-runbooks
+          path: signed
+          persist-credentials: false
       - run: |
           key="$RUNNER_TEMP/runbook-signing-key"
           trap 'rm -f "$key"' EXIT
           (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
-          for f in runbooks/*.md; do md-runbook sign "$f" --key "$key"; done
+          for f in runbooks/*.md; do md-runbook sign "$f" --key "$key" --out "signed/$f"; done
         env:
           SIGNING_KEY: ${{ secrets.RUNBOOK_SIGNING_KEY }}
-      # then publish the signed runbooks (a commit, a release, `md-runbook publish`)
+      # then publish signed/ (a commit to signed-runbooks, a release, `md-runbook publish`)
 ```
 
 - The key goes to `$RUNNER_TEMP`, outside the checkout, and is removed when the step ends.
-- Signing again keeps the name, scopes and patterns only from a signature by this key. A pull
-  request that edits them in the file fails here: give them with `--name`, `--scope` and
-  `--pattern`.
+- `--out` names the published copy. Its name, scopes and patterns are kept, never those of the
+  block in the pull request's file.
+  - A pull request that edits or pastes a signature block can't choose them.
+  - Protect the `signed-runbooks` branch so only this workflow writes it.
+- A new runbook has no copy yet: its first signing needs `--name`, `--scope` and `--pattern`.
+- With `persist-credentials: false`, a step that pushes a commit needs its own token.
 - Don't pass `--allowed-signers` a file from the repository: a pull request can change it.
 
 ## What is signed
@@ -404,8 +430,15 @@ line), a runbook needs two signatures. They must come from two distinct signers 
    - or **Co-sign Runbook** (Share ▾ in VS Code, ⋯ More in the app: a reviewer can co-sign from
      a phone).
 
-Co-signing changes nothing that was signed and is refused if the blocks changed since. Two
-signatures of one key count once. A signature from a key the server doesn't trust doesn't count
+Co-signing changes nothing that was signed and is refused if the blocks changed since.
+
+- It needs the team's signers: `--allowed-signers FILE`, or `mdRunbook.signing.allowedSigners`
+  in VS Code. Only a signature by one of them is co-signed.
+- Without that check, a pull request could edit the manifest, and the reviewer would co-sign
+  the edit.
+- The output lists the scopes and patterns being co-signed.
+
+Two signatures of one key count once. A signature from a key the server doesn't trust doesn't count
 at all.
 
 `md-runbook verify --allowed-signers FILE` checks every signature; the gate logs all signers,

@@ -237,8 +237,8 @@ the runner and the summary, and exits 0 when the signature is good.
 | `--expires DATE`, `--expires-in DAYS` | Last day it may run (UTC) |
 | `--scope NAME` | Where it may run (repeatable) |
 | `--pattern NAME=RE` | What `${param:NAME}` may be: a POSIX extended regex for the whole value |
-| `--out FILE` | Write the signed runbook to FILE instead |
-| `--allowed-signers FILE` | Signing again: also trust an old signature by a signer in `FILE`, so its name, version, scopes and patterns are kept. Without it, only an old signature by `--key` counts |
+| `--out FILE` | Write the signed runbook to FILE instead. A signed copy there is the reference for the name, version, scopes and patterns |
+| `--allowed-signers FILE` | Signing again: also trust an old signature by a signer in `FILE`, so its name, version, scopes and patterns are kept. Without it, only an old signature by `--key` counts. With `--cosign`, needed: only a signature by one of them is co-signed |
 | `--record` | Sign the run record instead (outputs, notes and all: an incident, a drill); `verify` then says whether it changed since and, with `--allowed-signers`, checks each signature |
 | `--cosign` | Add your signature to the signed runbook (or, with `--record`, the signed record) as it is |
 

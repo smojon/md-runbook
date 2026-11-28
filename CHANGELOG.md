@@ -8,20 +8,36 @@
   - `md-runbook sign` and **Sign Runbook** kept the old signature's name, version, scopes and
     patterns without checking that signature;
   - so a pull request could loosen a pattern in the file, and the signing workflow signed it.
-- Now:
-  - they are kept only when the old signature is by the key signing now, or by a trusted signer
-    (`--allowed-signers FILE`; in VS Code `mdRunbook.signing.allowedSigners`);
-  - otherwise nothing is kept: the command line signs only with `--name` given, and VS Code
-    asks again;
-  - the result lists the scopes and patterns signed.
-- **Upgrade:** a workflow that signs with another key than the last signature needs
-  `--allowed-signers`, or `--name`, `--scope` and `--pattern` again.
+- Now they are kept only from a signature that verifies, and is this runbook's:
+  - by the key signing now, or by a trusted signer (`--allowed-signers FILE`; in VS Code
+    `mdRunbook.signing.allowedSigners`);
+  - for the name given with `--name`;
+  - with `--out`, the signed copy there is the reference: the file's block can't be older, and
+    without a copy it isn't used;
+  - a damaged block counts as one that doesn't verify.
+- Otherwise nothing is kept: the command line signs only with `--name` given.
+- Without `--name` or `--out`, a pasted block can't be told apart. The output says so, and VS
+  Code shows what it keeps and asks first.
+- The result lists the scopes and patterns signed.
+- **Upgrade:** a signing workflow should sign with `--out` pointing at the published copies
+  ([the recipe](docs/features/signed-runbooks.md#from-a-repository)). One that signs with
+  another key than the last signature needs `--allowed-signers`, or `--name`, `--scope` and
+  `--pattern` again.
+- **Co-signing didn't check the signature it co-signs.** Before, a pull request could loosen a
+  pattern in the manifest, and a reviewer co-signed the edit. Now:
+  - `sign --cosign` needs `--allowed-signers FILE`, and **Co-sign Runbook** needs
+    `mdRunbook.signing.allowedSigners`;
+  - only a signature by one of those signers is co-signed;
+  - both show the scopes and patterns being co-signed.
+- **Upgrade:** reviewers add `--allowed-signers` with the team's signers.
 - **`md-runbook run --allowed-signers` checked only parameters.** Before:
   - `${input:NAME}` and `${out:NAME}` values reached signed blocks unchecked, unlike on a gate.
 - Now:
   - an input that doesn't match its signed pattern stops the run before anything runs;
   - a captured value that doesn't match stops the step that uses it;
-  - a value with no signed pattern is refused, as the gate refuses it.
+  - a value with no signed pattern is refused, as the gate refuses it;
+  - a value only a check uses (`expect="${input:NAME}"`) no longer goes into the block's
+    environment, in any run. Signing refuses a reserved name there (`BASH_ENV`).
 - **A bash block inside the front matter ran.** Before:
   - a fence in a YAML block (`notes: |`) was a cell: signed, and run;
   - GitHub shows the front matter as a table, so a reviewer didn't see it as code.
@@ -53,8 +69,10 @@
 - **The signing workflow in the docs kept its key as a repository secret.** Before:
   - anyone with write access could push a workflow that reads it.
 - Now [the recipe](docs/features/signed-runbooks.md#from-a-repository):
-  - keeps the key in an environment, limited to protected branches, with required reviewers;
-  - writes it under `$RUNNER_TEMP` and removes it after the step.
+  - keeps the key in an environment, limited to protected branches, with required reviewers and
+    no bypass for administrators;
+  - writes it under `$RUNNER_TEMP` and removes it after the step;
+  - signs with `--out` into the published copies, so a pull request can't choose the metadata.
 - **Upgrade:** move `RUNBOOK_SIGNING_KEY` to such an environment, and delete the repository
   secret.
 - **The example workflows left the job's token in the checkout.** Before:

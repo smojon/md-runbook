@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { parseManifest, readSignature, toBase64, withSignature } from '@md-runbook/core/signing';
-import { checkSignedSteps, nodeShellEnv, resolveShell } from '@md-runbook/core/node';
+import { checkSignedSteps, keyPublicKey, nodeShellEnv, resolveShell, sshsigPublicKey } from '@md-runbook/core/node';
 import { parseSignArgs, signCommand, verifyCommand } from '../src/cli/sign';
 
 const fence = (info: string, body: string): string => '```' + info + '\n' + body + '\n```\n\n';
@@ -96,6 +96,74 @@ describe('cli: sign and verify', () => {
     assert.deepEqual([m2.name, m2.version, m2.patterns], ['ops/rp', 2, { POD: '[a-z]+' }]);
   });
 
+  it('signing again keeps only metadata of this runbook, not older than the published copy (review, 2026-11-28)', async () => {
+    const meta = (f: string): unknown[] => {
+      const m = parseManifest(readSignature(fs.readFileSync(f, 'utf8'))!.manifest);
+      return [m.name, m.version, m.scopes, m.patterns];
+    };
+    const body = '# A\n\n' + fence('bash', 'kubectl delete pod ${param:POD}');
+    // Another runbook, signed by the same key, for prod and any pod.
+    const b = file('b.md', '# B\n\n' + fence('bash', 'kubectl delete pod ${param:POD}'));
+    assert.equal(await signCommand([b, '--key', key, '--name', 'ops/b', '--scope', 'prod', '--pattern', 'POD=.*'], out), 0);
+    const bBlock = readSignature(fs.readFileSync(b, 'utf8'))!;
+    // This runbook's own version 1, before its pattern was tightened.
+    const old = file('a-old.md', body);
+    assert.equal(await signCommand([old, '--key', key, '--name', 'ops/a', '--pattern', 'POD=.*'], out), 0);
+    const oldBlock = readSignature(fs.readFileSync(old, 'utf8'))!;
+    // The published copy of ops/a: version 2, a tight pattern.
+    const a = file('a.md', body);
+    const published = path.join(dir, 'published-a.md');
+    assert.equal(await signCommand([a, '--key', key, '--name', 'ops/a', '--version', '2', '--pattern', 'POD=[a-z]+', '--out', published], out), 0);
+    assert.deepEqual(meta(published), ['ops/a', 2, [], { POD: '[a-z]+' }]);
+
+    // 1. A pull request pastes ops/b's genuine block into a.md.
+    const pasted = withSignature(body, bBlock);
+    fs.writeFileSync(a, pasted);
+    lines.length = 0;
+    assert.equal(await signCommand([a, '--key', key, '--name', 'ops/a'], out), 1, lines.join('\n'));
+    assert.match(lines.join('\n'), /old signature in .*a\.md is for ops\/b, not ops\/a: its name, version, scopes and patterns are not used/);
+    assert.match(lines.join('\n'), /\$\{param:POD\} needs a pattern/);
+    // With the published copy as --out: its metadata, counted on from it.
+    lines.length = 0;
+    assert.equal(await signCommand([a, '--key', key, '--out', published], out), 0, lines.join('\n'));
+    assert.deepEqual(meta(published), ['ops/a', 3, [], { POD: '[a-z]+' }]);
+    assert.match(lines.join('\n'), /is for ops\/b, not ops\/a/);
+    assert.match(lines.join('\n'), /✓ ops\/a version 3 \(previous: 2 in .*published-a\.md\)/);
+
+    // 2. This runbook's own older genuine block: older than the published copy, so not used.
+    fs.writeFileSync(a, withSignature(body, oldBlock));
+    lines.length = 0;
+    assert.equal(await signCommand([a, '--key', key, '--out', published], out), 0, lines.join('\n'));
+    assert.match(lines.join('\n'), /old signature in .*a\.md is version 1, older than 3 in .*published-a\.md/);
+    assert.deepEqual(meta(published), ['ops/a', 4, [], { POD: '[a-z]+' }]);
+
+    // With --out but no copy there yet (a new or moved runbook): the pasted block isn't used.
+    fs.writeFileSync(a, pasted);
+    lines.length = 0;
+    assert.equal(await signCommand([a, '--key', key, '--out', path.join(dir, 'new', 'a.md')], out), 1, lines.join('\n'));
+    assert.match(lines.join('\n'), /old signature in .*a\.md can't be tied to this runbook: .*has no signed copy of it/);
+    assert.match(lines.at(-1)!, /✗ not signed: give --name to sign it as new/);
+    // Without --name or --out, nothing ties the block to the file: it is used, and said so.
+    lines.length = 0;
+    assert.equal(await signCommand([a, '--key', key], out), 0, lines.join('\n'));
+    assert.match(lines.join('\n'), /nothing ties that block to .*a\.md: a signing workflow should give --name, or --out with the published copy/);
+    assert.match(lines.join('\n'), /^ {2}pattern POD: \.\*$/m);
+
+    // A damaged block counts as one that doesn't verify: --name is needed.
+    for (const damaged of [withSignature(body, { ...bBlock, manifest: 'not a manifest' }), body + '\n<!-- md-runbook:signature v1 broken\n-->\n']) {
+      fs.writeFileSync(a, damaged);
+      lines.length = 0;
+      assert.equal(await signCommand([a, '--key', key], out), 1, lines.join('\n'));
+      assert.match(lines.join('\n'), /old signature in .*a\.md is damaged/);
+      assert.match(lines.at(-1)!, /✗ not signed: give --name to sign it as new/);
+    }
+
+    // The new signature names its key: how a key with a passphrase and no .pub tells its old signatures.
+    const sig = readSignature(fs.readFileSync(published, 'utf8'))!.signature;
+    assert.equal(sshsigPublicKey(sig), await keyPublicKey(key));
+    assert.equal(sshsigPublicKey('bm90IGEgc2lnbmF0dXJl'), undefined);
+  });
+
   it('signing an unsigned source into a signed copy (--out) counts on from the copy, when it is the same runbook', async () => {
     const src = file('deploy.md', '# Deploy\n\n' + fence('bash', 'systemctl restart api'));
     const copy = path.join(dir, 'signed-deploy.md');
@@ -172,15 +240,28 @@ describe('cli: sign and verify', () => {
     const f = file('two.md', fence('bash', 'systemctl restart api'));
     assert.equal(await signCommand([f, '--key', key, '--name', 'ops/two'], out), 0);
     const before = readSignature(fs.readFileSync(f, 'utf8'))!;
+    // Only a signature that verifies is co-signed: by a signer of --allowed-signers (review, 2026-11-28).
     lines.length = 0;
-    assert.equal(await signCommand([f, '--key', reviewer, '--cosign'], out), 0, lines.join('\n'));
+    assert.equal(await signCommand([f, '--key', reviewer, '--cosign'], out), 1);
+    assert.match(lines.join('\n'), /two\.md: its signature is not by this key, so there is nothing to co-sign: add --allowed-signers FILE/);
+    const signedText = fs.readFileSync(f, 'utf8');
+    const loosened = withSignature(signedText, { ...before, manifest: before.manifest.replace(/^version 1$/m, 'version 1\nscope prod') });
+    fs.writeFileSync(f, loosened);
+    lines.length = 0;
+    assert.equal(await signCommand([f, '--key', reviewer, '--cosign', '--allowed-signers', allowed], out), 1, lines.join('\n'));
+    assert.match(lines.join('\n'), /its signature is not by a signer in .*allowed_signers, so there is nothing to co-sign/);
+    assert.equal(fs.readFileSync(f, 'utf8'), loosened, 'nothing written');
+    fs.writeFileSync(f, signedText);
+    lines.length = 0;
+    assert.equal(await signCommand([f, '--key', reviewer, '--cosign', '--allowed-signers', allowed], out), 0, lines.join('\n'));
+    assert.match(lines.join('\n'), /^ {2}co-signing ops\/two version 1, scopes: none/m);
     assert.match(lines.at(-1)!, /✓ ops\/two version 1 co-signed by review@example.net: signed by release@example.net, review@example.net/);
     const after = readSignature(fs.readFileSync(f, 'utf8'))!;
     assert.equal(after.manifest, before.manifest, 'co-signing keeps the manifest');
     assert.equal(after.signature, before.signature);
     assert.deepEqual(after.cosigners?.map((c) => c.signer), ['review@example.net']);
     // Co-signing again replaces that signer's signature instead of adding one.
-    assert.equal(await signCommand([f, '--key', reviewer, '--cosign'], out), 0);
+    assert.equal(await signCommand([f, '--key', reviewer, '--cosign', '--allowed-signers', allowed], out), 0);
     assert.equal(readSignature(fs.readFileSync(f, 'utf8'))!.cosigners?.length, 1);
     lines.length = 0;
     assert.equal(await verifyCommand([f, '--allowed-signers', both], out), 0, lines.join('\n'));

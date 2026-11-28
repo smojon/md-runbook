@@ -156,7 +156,27 @@ export async function keyPublicKey(key: string, sshKeygen = 'ssh-keygen'): Promi
  */
 export async function signedByKey(manifest: string, signatures: readonly string[], key: string, sshKeygen = 'ssh-keygen'): Promise<boolean> {
   const pub = await keyPublicKey(key, sshKeygen);
-  if (!pub) return false;
+  return pub ? signedByPublicKey(manifest, signatures, pub, sshKeygen) : false;
+}
+
+/**
+ * The public key (`type base64`) an SSHSIG signature (base64, as sshSign returns it) says made it:
+ * after signing with a key whose public half can't be read otherwise (a passphrase, no .pub).
+ * undefined when the blob isn't one.
+ */
+export function sshsigPublicKey(signature: string): string | undefined {
+  const b = Buffer.from(signature, 'base64');
+  if (b.length < 14 || b.subarray(0, 6).toString('latin1') !== 'SSHSIG') return undefined;
+  const len = b.readUInt32BE(10);
+  const blob = b.subarray(14, 14 + len);
+  if (blob.length !== len || len < 4) return undefined;
+  const typeLen = blob.readUInt32BE(0);
+  const type = blob.subarray(4, 4 + typeLen).toString('latin1');
+  return /^[A-Za-z0-9@._-]+$/.test(type) ? `${type} ${blob.toString('base64')}` : undefined;
+}
+
+/** Whether the key `pub` (`type base64`) made one of `signatures` of `manifest`, checked with ssh-keygen. */
+export async function signedByPublicKey(manifest: string, signatures: readonly string[], pub: string, sshKeygen = 'ssh-keygen'): Promise<boolean> {
   const dir = tempDir();
   try {
     const file = path.join(dir, 'allowed_signers');
