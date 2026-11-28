@@ -98,7 +98,8 @@ locale = auto
 # Logins through md-runbook's relay come from 127.x. md-runbook-relay-connect writes a file per
 # session in this folder (its MDRB_RELAY_SESSIONS_DIR), with the client address the relay names.
 # The gate logs it as relay_client: a claim, in the log only, never used for a decision. Mount
-# the folder read-only for the account: if the account can write it, the gate ignores it.
+# the folder read-only for the account. Elsewhere the gate ignores a folder or file that the
+# account or a cells account owns, that its group or others may write, or that the account can.
 # relay_sessions = /run/md-runbook-relay
 
 # The gate's own memory (not the blocks'), in MiB: a session that needs more ends. 0 for no

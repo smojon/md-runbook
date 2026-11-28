@@ -49,7 +49,8 @@ func (l *Logger) Line(kv ...string) string {
 		b.WriteString(`,"cert_ca":` + textutil.JSON(l.CA))
 	}
 	for i := 0; i+1 < len(l.Claim); i += 2 {
-		b.WriteString(`,"` + l.Claim[i] + `":` + textutil.JSON(l.Claim[i+1]))
+		// The keys quoted too: a report sender takes them from its stdin.
+		b.WriteString(`,` + textutil.JSON(l.Claim[i]) + `:` + textutil.JSON(l.Claim[i+1]))
 	}
 	for i := 0; i+1 < len(kv); i += 2 {
 		b.WriteString(`,"` + kv[i] + `":` + textutil.JSON(kv[i+1]))

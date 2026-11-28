@@ -592,8 +592,9 @@ An ops host can dial out to md-runbook's relay instead of opening a port
 sees `md-runbook-relay-connect` on a 127.x address, not the client.
 
 For each session, the connector writes a file in `relay_sessions =` (default
-`/run/md-runbook-relay`). It holds the client address the relay names. For a login from 127.x
-or `::1`, the gate reads that session's file and logs on every line:
+`/run/md-runbook-relay`), with the client address the relay names:
+- for a login from 127.x or `::1`, the gate reads that session's file;
+- it logs the claim on every line of the session, its `report` events too.
 
 ```json
 "client":"127.83.4.17","via":"relay","relay_client":"203.0.113.5","relay":"wss://relay1.example.net","relay_session":"Ab3dEf9h"
@@ -604,17 +605,24 @@ or `::1`, the gate reads that session's file and logs on every line:
 - `from=` in `authorized_keys` and sshd's penalties see 127.x too;
 - the gate decides nothing from the file.
 
+A file that names no client logs nothing.
+
 **The gate skips a file it doesn't trust**, with one `notice` event that says why:
 - over 4 KiB;
-- a link, a FIFO or another file that isn't a regular one;
+- a link, a FIFO or another file that isn't a regular one, or a folder that is a link;
 - malformed JSON, or a client that isn't an IP address;
-- older than 10 minutes.
+- older than 10 minutes, or older than this connection's sshd process (Linux).
 
-**Mount the folder read-only for the gate's account.**
-- Blocks run as that account: they could forge the file.
-- If the account can write the folder or the file, the gate skips it, with a notice.
-- The stock Kubernetes patch mounts it read-only
-  ([relay-connector.yaml](../ops/kubernetes/relay-connector.yaml)).
+**Mount the folder read-only for the gate.** Blocks run as the gate's account, or in separated
+mode as the cells' accounts: they could forge the file. On a read-only mount nothing can.
+
+Elsewhere the gate skips the file, with a notice, when the folder or the file:
+- is owned by the gate's account or a cells account: it could chmod it back;
+- is writable by its group or others;
+- is writable by the gate's account.
+
+The stock Kubernetes patch mounts the folder read-only, and runs the connector as an account of
+its own ([relay-connector.yaml](../ops/kubernetes/relay-connector.yaml)).
 
 ## Build and test
 

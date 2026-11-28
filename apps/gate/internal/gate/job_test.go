@@ -416,6 +416,43 @@ func TestParseOwnPod(t *testing.T) {
 	}
 }
 
+// Only the container ops may mount a service account token (review of pair-ops, H1): the
+// stock pod passes; a pod that still automounts, with relay-connect, or a sidecar mounting a
+// projected token of its own, is refused.
+func TestForeignTokenMounts(t *testing.T) {
+	pod := func(volumes, containers, more string) []byte {
+		return []byte(`{"kind":"Pod","metadata":{"name":"ops-1","uid":"u-1"},"spec":{"volumes":[` + volumes + `],"containers":[` + containers + `]` + more + `}}`)
+	}
+	apiToken := `{"name":"api-token","projected":{"sources":[{"serviceAccountToken":{"expirationSeconds":3607,"path":"token"}},{"configMap":{"name":"kube-root-ca.crt"}}]}}`
+	sessions := `{"name":"relay-sessions","emptyDir":{"medium":"Memory"}}`
+	ops := `{"name":"ops","image":"ops:1","volumeMounts":[{"name":"api-token","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount"},{"name":"relay-sessions","mountPath":"/run/md-runbook-relay"}]}`
+	connect := `{"name":"relay-connect","image":"ops:1","volumeMounts":[{"name":"relay-sessions","mountPath":"/run/md-runbook-relay"}]}`
+	for name, out := range map[string][]byte{
+		"stock":                pod(apiToken+","+sessions, ops+","+connect, ""),
+		"ops alone, automount": pod(`{"name":"kube-api-access-x7k2p","projected":{"sources":[{"serviceAccountToken":{"path":"token"}}]}}`, `{"name":"ops","volumeMounts":[{"name":"kube-api-access-x7k2p","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount"}]}`, ""),
+		"not a pod":            []byte(`{`),
+	} {
+		if found := foreignTokenMounts(out); len(found) != 0 {
+			t.Errorf("%s: %q", name, found)
+		}
+	}
+	// A 0.36.x copy plus the patch without automount false: Kubernetes adds kube-api-access-* to
+	// every container that has nothing at the token's path.
+	auto := `{"name":"kube-api-access-x7k2p","projected":{"sources":[{"serviceAccountToken":{"expirationSeconds":3607,"path":"token"}}]}}`
+	connectAuto := `{"name":"relay-connect","volumeMounts":[{"name":"relay-sessions","mountPath":"/run/md-runbook-relay"},{"name":"kube-api-access-x7k2p","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount"}]}`
+	if found := foreignTokenMounts(pod(apiToken+","+sessions+","+auto, ops+","+connectAuto, "")); len(found) != 1 || found[0] != "relay-connect (kube-api-access-x7k2p)" {
+		t.Errorf("automount: %q", found)
+	}
+	// A sidecar's own projected token, an init container, an ephemeral one (kubectl debug).
+	own := `{"name":"mesh-token","projected":{"sources":[{"serviceAccountToken":{"audience":"istio-ca","path":"istio-token"}}]}}`
+	side := `{"name":"istio-proxy","volumeMounts":[{"name":"mesh-token","mountPath":"/var/run/secrets/tokens"}]}`
+	more := `,"initContainers":[{"name":"init","volumeMounts":[{"name":"api-token","mountPath":"/t"}]}],"ephemeralContainers":[{"name":"debugger","volumeMounts":[{"name":"api-token","mountPath":"/t"}]}]`
+	found := foreignTokenMounts(pod(apiToken+","+own, ops+","+side, more))
+	if strings.Join(found, ";") != "init (api-token);istio-proxy (mesh-token);debugger (api-token)" {
+		t.Errorf("sidecars: %q", found)
+	}
+}
+
 // The gate's namespace holds the ops host alone: its pods (the gate's and the Jobs'), and the
 // service accounts ops, cells and default (nevis-rest-api's review, 2026-11-17).
 func TestOwnNamespace(t *testing.T) {

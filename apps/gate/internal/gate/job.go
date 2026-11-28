@@ -253,6 +253,13 @@ func (g *Gate) setupJob() {
 		g.fatal("cells_runner = kubernetes-job: this gate runs in no pod " + host + " of namespace " + j.ns + " (" + err.Error() + ")")
 	}
 	j.opsPod, j.opsSA = host, podServiceAccount(out)
+	if found := foreignTokenMounts(out); len(found) > 0 {
+		msg := "cells_runner = kubernetes-job: in this gate's pod " + host + ", the container " + strings.Join(found, ", ") +
+			" mounts the service account's token: it could run Jobs and exec as the gate, outside the gate's checks. Only the container ops may mount it:" +
+			" set automountServiceAccountToken: false in the pod's spec, and mount the token in ops only (the volume api-token of apps/ops/kubernetes/md-runbook-ops.yaml; apps/ops/README.md, \"Coming from 0.36.x\")"
+		g.log.Event("event", "self-check", "status", "refused", "reason", msg)
+		g.fatal(msg)
+	}
 	if g.cfg.JobImage != "" {
 		j.image = g.cfg.JobImage
 	}
@@ -1863,13 +1870,13 @@ type kubeObj struct {
 		DeletionTimestamp string            `json:"deletionTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
-		Containers []struct {
-			Name  string `json:"name"`
-			Image string `json:"image"`
-		} `json:"containers"`
-		ServiceAccountName string            `json:"serviceAccountName"`
-		ResourceAttributes map[string]string `json:"resourceAttributes"`
-		Namespace          string            `json:"namespace"`
+		Containers          []kubeContainer   `json:"containers"`
+		InitContainers      []kubeContainer   `json:"initContainers"`
+		EphemeralContainers []kubeContainer   `json:"ephemeralContainers"`
+		Volumes             []kubeVolume      `json:"volumes"`
+		ServiceAccountName  string            `json:"serviceAccountName"`
+		ResourceAttributes  map[string]string `json:"resourceAttributes"`
+		Namespace           string            `json:"namespace"`
 	} `json:"spec"`
 	Status struct {
 		Phase         string     `json:"phase"`
@@ -1898,6 +1905,75 @@ type kubeObj struct {
 		} `json:"containerStatuses"`
 	} `json:"status"`
 	Items []kubeObj `json:"items"`
+}
+
+// kubeContainer: a pod's container, as the gate's checks read it.
+type kubeContainer struct {
+	Name         string `json:"name"`
+	Image        string `json:"image"`
+	VolumeMounts []struct {
+		Name      string `json:"name"`
+		MountPath string `json:"mountPath"`
+	} `json:"volumeMounts"`
+}
+
+// kubeVolume: a pod's volume, as far as tokenVolume needs it.
+type kubeVolume struct {
+	Name      string `json:"name"`
+	Projected *struct {
+		Sources []struct {
+			ServiceAccountToken *struct{} `json:"serviceAccountToken"`
+		} `json:"sources"`
+	} `json:"projected"`
+}
+
+// tokenVolume: the volume holds a service account token: Kubernetes' own (kube-api-access-*,
+// what the ServiceAccount admission controller adds), or any projected serviceAccountToken.
+func (v kubeVolume) tokenVolume() bool {
+	if strings.HasPrefix(v.Name, "kube-api-access-") {
+		return true
+	}
+	if v.Projected != nil {
+		for _, src := range v.Projected.Sources {
+			if src.ServiceAccountToken != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// foreignTokenMounts: the containers of the gate's own pod, other than ops, that mount a
+// service account token (as "container (volume)"). The gate's account may run Jobs and exec
+// into them: a second container with its token (a sidecar, relay-connector.yaml's container on a
+// manifest that still automounts) could do the same, outside the gate's checks. The stock
+// manifest sets automountServiceAccountToken: false and mounts the token in ops only.
+func foreignTokenMounts(out []byte) []string {
+	objs, err := kubeObjects(out)
+	if err != nil || len(objs) != 1 {
+		return nil
+	}
+	p := objs[0]
+	tokens := map[string]bool{}
+	for _, v := range p.Spec.Volumes {
+		if v.tokenVolume() {
+			tokens[v.Name] = true
+		}
+	}
+	var found []string
+	for _, list := range [][]kubeContainer{p.Spec.InitContainers, p.Spec.Containers, p.Spec.EphemeralContainers} {
+		for _, c := range list {
+			if c.Name == "ops" {
+				continue
+			}
+			for _, m := range c.VolumeMounts {
+				if tokens[m.Name] {
+					found = append(found, c.Name+" ("+m.Name+")")
+				}
+			}
+		}
+	}
+	return found
 }
 
 // kubeObjects: the objects in kubectl's output: one or more JSON values, each an object or a

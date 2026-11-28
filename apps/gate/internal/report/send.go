@@ -30,7 +30,9 @@ type Batch struct {
 	Who     []byte
 	Client  []byte
 	// CA: the fingerprint of the CA of the login's SSH certificate (empty for a plain key).
-	CA      []byte
+	CA []byte
+	// Claim: the relay's claim on the client (logx.Logger.Claim), on the report events too.
+	Claim   []string
 	Reports []Item
 }
 
@@ -62,7 +64,7 @@ func SenderMain(in io.Reader) int {
 	if json.Unmarshal(data, &b) != nil {
 		return 1
 	}
-	l := &logx.Logger{Dest: string(b.Log), Account: string(b.Account), Who: string(b.Who), Client: string(b.Client), CA: string(b.CA)}
+	l := &logx.Logger{Dest: string(b.Log), Account: string(b.Account), Who: string(b.Who), Client: string(b.Client), CA: string(b.CA), Claim: claimFields(b.Claim)}
 	client := Client()
 	for _, it := range b.Reports {
 		code := "000"
@@ -80,6 +82,19 @@ func SenderMain(in io.Reader) int {
 		l.Event("event", "report", "status", status, "http", code, "url", string(b.To), "runbook", string(it.Name), "version", string(it.Version))
 	}
 	return 0
+}
+
+// claimFields: the pairs of a batch's Claim with the gate's own keys only (a block can start a
+// sender with a batch of its own: no other key, so no event or time of its making).
+func claimFields(kv []string) []string {
+	var out []string
+	for i := 0; i+1 < len(kv); i += 2 {
+		switch kv[i] {
+		case "via", "relay_client", "relay", "relay_session":
+			out = append(out, kv[i], kv[i+1])
+		}
+	}
+	return out
 }
 
 // Client is the HTTP client of the reports: 10 seconds a try, no proxy from the environment, no
