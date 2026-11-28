@@ -203,10 +203,20 @@ echo "ok: the gate logs the client of a sessions file relay-connect wrote, under
 k patch deployment md-runbook-ops -p '{"spec":{"template":{"spec":{"automountServiceAccountToken":true}}}}'
 rollout
 token_in relay-connect || fail "automount on: relay-connect has no token after all"
-forward 2231
-try_login refused 2231 && fail "relay-connect has a token, and a session started"
-grep -q 'the container relay-connect (kube-api-access-[a-z0-9]*) mounts the service account' "$work/refused.err" ||
-  { cat "$work/refused.out" "$work/refused.err" >&2; fail "relay-connect has a token: refused, but not for that"; }
+# A new port-forward each try: one whose connection failed (sshd not yet up) has ended.
+refused=
+for try in 1 2 3 4; do
+  forward 2231
+  try_login refused 2231 && fail "relay-connect has a token, and a session started"
+  if grep -q 'the container relay-connect (kube-api-access-[a-z0-9]*) mounts the service account' "$work/refused.err"; then
+    refused=1
+    break
+  fi
+  echo "--- refused (try $try): ssh's output and errors, the port-forward's" >&2
+  cat "$work/refused.out" "$work/refused.err" "$work/pf-2231.log" >&2 || true
+  sleep 10
+done
+[ -n "$refused" ] || fail "relay-connect has a token: refused, but not for that"
 ops_log_has '"event":"self-check","status":"refused".*relay-connect (kube-api-access-' || fail "no self-check event for the token"
 k patch deployment md-runbook-ops -p '{"spec":{"template":{"spec":{"automountServiceAccountToken":false}}}}'
 rollout
