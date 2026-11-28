@@ -334,8 +334,12 @@ spec:
           emptyDir:
             sizeLimit: 256Mi
         # What Kubernetes mounts by default (kube-api-access-*), for the container ops only: the
-        # pod's token (1 hour, renewed by the kubelet; the API server's audience), the cluster's
-        # CA and the namespace. start.sh writes the gate's kubeconfig from them.
+        # pod's token (the API server's audience, renewed by the kubelet), the cluster's CA and
+        # the namespace. start.sh writes the gate's kubeconfig from them. 3607 seconds is what
+        # Kubernetes' own volume asks for: with the API server's
+        # --service-account-extend-token-expiration (on by default), such a token may be valid
+        # for up to a year, though the kubelet renews it hourly. A token copied out of the pod
+        # can live that long.
         - name: api-token
           projected:
             sources:

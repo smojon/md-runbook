@@ -392,9 +392,13 @@ container `ops` only. Copy three things into your copy of `md-runbook-ops.yaml`,
 
 Why: Kubernetes mounts the token in every container. A second one, such as
 [relay-connector.yaml](kubernetes/relay-connector.yaml)'s, would get it too.
-- **Without the three,** nothing breaks. Add them before you add a container.
+- **The gate now refuses sessions while another container of its pod mounts a token.** The
+  message names the container: a sidecar of a service mesh, say. It could run Jobs and exec as
+  the gate, outside its checks.
+- **Without the three,** and with no other container, nothing changes.
 - **All three, or none.** Without the volume, the gate has no token: sessions refuse with
   `kubectl has no current context`.
+- `relay-connector.yaml` brings all three itself: it is safe on an older copy too.
 - The pod restarts once, as for any change to the Deployment.
 
 ### A Job per session

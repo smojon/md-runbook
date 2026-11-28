@@ -232,9 +232,11 @@ The log shows `relay-up` for each relay. The patch is
   127.0.0.1. It listens on nothing.
 - **The gate's checks pass:** same pod, same service account. The admission policies match
   only Jobs and execs. The Jobs take the image of the container `ops`.
-- **No service account token in `relay-connect`.** The stock `md-runbook-ops.yaml` mounts the
-  token in the container `ops` only. Coming from an older copy: [the upgrade
-  note](../../apps/ops/README.md#in-a-cluster).
+- **No service account token in `relay-connect`.** The patch mounts the token in the container
+  `ops` only, as the stock `md-runbook-ops.yaml` does. So it is safe on an older copy too
+  ([the upgrade note](../../apps/ops/README.md#in-a-cluster)).
+- **The gate checks it:** it refuses sessions while another container of its pod mounts a token.
+- **An account of its own:** `relay-connect` runs as uid 10002, not as `ops`.
 - **The connector's token is a Secret,** mounted in `relay-connect` only. Never put it in `env`: the cells
   read every pod spec.
 - **The sessions folder is read-only in `ops`.** Blocks run as `ops`: they can't forge a client
@@ -250,6 +252,9 @@ To remove it:
 kubectl $ns patch deployment md-runbook-ops -p '{"spec":{"template":{"spec":{"containers":[{"name":"relay-connect","$patch":"delete"},{"name":"ops","volumeMounts":[{"mountPath":"/run/md-runbook-relay","$patch":"delete"}]}],"volumes":[{"name":"relay-token","$patch":"delete"},{"name":"relay-sessions","$patch":"delete"}]}}}}'
 kubectl $ns delete secret md-runbook-ops-relay
 ```
+
+The token's volume `api-token` and `automountServiceAccountToken: false` stay: the stock file
+has them too.
 
 ### Egress
 

@@ -12,14 +12,21 @@
 # What keeps it apart from the gate:
 #   - a container of its own, not ops: the gate's session cleanup spares only sshd's processes,
 #     and the gate's Jobs take the image of the container named ops;
-#   - no service account token: the pod mounts it in ops only (md-runbook-ops.yaml, api-token);
+#   - no service account token: the pod mounts it in ops only. This patch says so itself
+#     (automountServiceAccountToken: false, the volume api-token in ops), so it is safe on a
+#     copy of md-runbook-ops.yaml from 0.36.x or before too. The gate refuses sessions while
+#     another container of its pod mounts a token;
 #   - its token only here, from a Secret: never inline in env (the cells read every pod spec);
-#   - the sessions folder is read-only in ops: blocks running as ops can't forge a client there.
+#   - an account of its own (uid 10002), and the sessions folder read-only in ops: blocks running
+#     as ops can't forge a client there.
 # It listens on nothing: it dials sshd at 127.0.0.1:2222 inside the pod, and the relays over wss.
 # With ops-egress.yaml, allow the relays' addresses on TCP 443 (that file has the rule).
 spec:
   template:
     spec:
+      # The service account's token in the container ops only (as md-runbook-ops.yaml has it):
+      # else Kubernetes mounts it in relay-connect too.
+      automountServiceAccountToken: false
       containers:
         - name: relay-connect
           # The ops image, the same as the container ops (pin both by the same digest). On an
@@ -38,6 +45,9 @@ spec:
             - name: MDRB_RELAY_TOKEN_FILE
               value: /etc/md-runbook-relay/token
           securityContext:
+            # Not ops (10001): its sessions files aren't the gate's account's. The pod's group
+            # (fsGroup 10001) still reads its Secret and writes the emptyDir.
+            runAsUser: 10002
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
@@ -51,10 +61,12 @@ spec:
           volumeMounts:
             - { name: relay-token, mountPath: /etc/md-runbook-relay, readOnly: true }
             - { name: relay-sessions, mountPath: /run/md-runbook-relay }
-        # The gate reads the sessions files; it can't write them.
+        # The gate reads the sessions files; it can't write them. And its token, as in
+        # md-runbook-ops.yaml (the same entry: a patch on the stock file changes nothing there).
         - name: ops
           volumeMounts:
             - { name: relay-sessions, mountPath: /run/md-runbook-relay, readOnly: true }
+            - { name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
       volumes:
         # kubectl -n md-runbook-ops create secret generic md-runbook-ops-relay --from-file=token
         - name: relay-token
@@ -63,8 +75,26 @@ spec:
             defaultMode: 0440
             items:
               - { key: token, path: token }
-        # A file of about 150 bytes per open session (MDRB_RELAY_SESSIONS_DIR), in memory.
+        # One file of about 150 bytes per open session (MDRB_RELAY_SESSIONS_DIR), in memory. A
+        # tmpfs takes a 4 KiB page per file: 8Mi holds MDRB_RELAY_MAX_SESSIONS' most, 1024.
         - name: relay-sessions
           emptyDir:
             medium: Memory
-            sizeLimit: 1Mi
+            sizeLimit: 8Mi
+        # The pod's token, the cluster's CA and the namespace, as md-runbook-ops.yaml has them.
+        - name: api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3607
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - { key: ca.crt, path: ca.crt }
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        apiVersion: v1
+                        fieldPath: metadata.namespace
