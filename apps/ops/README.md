@@ -227,8 +227,9 @@ ever signed. A stolen SSH key can then run a staging runbook here, or an old bug
 options:
 - **No open port:** a Tailscale or Cloudflare connector dials out
   ([without an open port](../../docs/features/ops-outbound.md)). Or the ops pod dials out to our
-  own relay, with [relay-connector.yaml](kubernetes/relay-connector.yaml): the command line
-  only, for now ([through our own relay](../../docs/features/ops-outbound.md#through-our-own-relay)).
+  own relay, with [relay-connector.yaml](kubernetes/relay-connector.yaml)
+  ([through our own relay](../../docs/features/ops-outbound.md#through-our-own-relay)). The
+  command line and VS Code go through it; the phone app doesn't yet (planned for 0.38).
 - **A LoadBalancer.** `kubectl $ns patch service md-runbook-ops -p '{"spec":{"type":"LoadBalancer","loadBalancerSourceRanges":["203.0.113.0/24"]}}'`
   exposes it; limit the source ranges to your own addresses.
 - **A VPN** into the cluster's network.
@@ -250,6 +251,14 @@ options:
   key locks the others out too, until it lifts by itself.
 - A client that stops answering (a phone out of coverage): sshd ends its session after 5
   minutes. Its Job goes too.
+
+**Before the login.** The image's `sshd_config` keeps unauthenticated connections short:
+- `LoginGraceTime 30`: 30 seconds to log in. A hardware key's touch or PIN must come within
+  them.
+- `PerSourceMaxStartups 3`: at most 3 connections from one address wait for their login at
+  once. Through our relay each client has an address of its own.
+- Through the relay, `relay-connect` holds at most `MDRB_RELAY_MAX_SESSIONS` sessions at once
+  (16 by default, up to 1024). It refuses the next one: the client sees HTTP 503.
 
 **Where runbooks may change things.** Nowhere at first. For each namespace your runbooks may
 change, enforce Pod Security, then bind it:

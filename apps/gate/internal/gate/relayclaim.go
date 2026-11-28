@@ -38,7 +38,8 @@ import (
 const maxRelayClaim = 4096
 
 // relayClaimAge: a sessions file older than this is not this login's (the connector writes it
-// just before the client's first byte reaches sshd; sshd's LoginGraceTime is 2 minutes).
+// just before the client's first byte reaches sshd; sshd's LoginGraceTime is 30 seconds in the
+// ops image, 2 minutes by default).
 const relayClaimAge = 10 * time.Minute
 
 // connSlack: how much older than this connection's sshd process a sessions file may look. The

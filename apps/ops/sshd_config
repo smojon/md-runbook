@@ -29,6 +29,13 @@ PermitUserRC no
 # The gate logs each key's fingerprint, or a user certificate's key ID.
 ExposeAuthInfo yes
 
+# Before the login: at most 3 connections from one address may wait unauthenticated (OpenSSH
+# 8.5+; through the relay each client has a 127.x address of its own), and each has 30 seconds
+# to log in, not 120: a client token holder can't hold sshd's login slots for long. A hardware
+# key's touch or PIN must come within those 30 seconds.
+PerSourceMaxStartups 3
+LoginGraceTime 30
+
 # A client gone without a word (a phone out of coverage, behind a relay or load balancer that
 # keeps the TCP connection open): its session, and the session's Job, end after 5 minutes
 # without an answer, not after the Job's day. The app's SSH library answers these requests.
