@@ -131,14 +131,25 @@ login_ok() {
   return 1
 }
 ok() { login_ok "$1" "$1" "$1-cert.pub" || fail "$2: no session"; echo "ok: $2: logs in"; }
-refused() { # NAME WHAT [KEY_ONLY]
-  if [ -n "${3:-}" ]; then
-    login "$1" "$1" && fail "$2: a session"
-  else
-    login "$1" "$1" "$1-cert.pub" && fail "$2: a session"
-  fi
-  grep -q 'Permission denied' "$work/$1.err" || { cat "$work/$1.err" >&2; fail "$2: not refused by sshd"; }
-  echo "ok: $2: refused"
+# refused NAME WHAT [KEY_ONLY]: sshd refuses the login (Permission denied). The image's sshd lets 3
+# connections from one address wait for their login (PerSourceMaxStartups 3), for 30 s
+# (LoginGraceTime). Refused logins through the port-forward can hold their slot that long (the
+# port-forward may keep sshd's side open after ssh left): then sshd drops the next connection
+# before the login, and the try is repeated once the slots are free.
+refused() {
+  for try in 1 2 3; do
+    if [ -n "${3:-}" ]; then
+      login "$1" "$1" && fail "$2: a session"
+    else
+      login "$1" "$1" "$1-cert.pub" && fail "$2: a session"
+    fi
+    grep -q 'Permission denied' "$work/$1.err" && { echo "ok: $2: refused"; return 0; }
+    echo "note: $2 (try $try): no answer from sshd's login (its per-address slots?), again in 31 s" >&2
+    cat "$work/$1.err" >&2
+    k logs "$pod" -c ops --tail=10 >&2 || true
+    sleep 31
+  done
+  fail "$2: not refused by sshd"
 }
 plain_ok() { # WHAT
   login_ok plain "$KEYS/client" || fail "$1: a plain key: no session"
