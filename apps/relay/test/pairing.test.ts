@@ -1,13 +1,13 @@
 import { strict as assert } from 'node:assert';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingHttpHeaders } from 'node:http';
-import { AddressInfo, Server, connect as connectTcp, createServer } from 'node:net';
+import { AddressInfo, Server, Socket, connect as connectTcp, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { ConnectorEntry, RelayConfig, loadConfig } from '../src/config';
-import { CONNECTOR_SUBPROTOCOL, LogEvent, MAX_CONTROL_FRAME, Relay, SUBPROTOCOL, createRelay, tokenName } from '../src/relay';
+import { CONNECTOR_SUBPROTOCOL, LogEvent, MAX_CONTROL_FRAME, Relay, SUBPROTOCOL, createRelay, parseProtocols, tokenName } from '../src/relay';
 import { HIGH_WATER } from '../src/splice';
 
 const V1 = 'a-v1-token-of-at-least-24-chars';
@@ -737,6 +737,131 @@ describe('relay pairing', () => {
     assert.equal(await conn.closed, 1001);
   });
 
+  it('refuses a subprotocol header ws would refuse, before any work, and keeps serving after a bad frame (review)', async () => {
+    const logs: LogEvent[] = [];
+    const { relay, url, port } = await startRelay({}, logs);
+    try {
+      const conn = asFake(await connector(url, 'prod', CONN, { mode: 'manual' }));
+      // A raw upgrade, with any header and an answer as text.
+      const raw = (path: string, protocols: string): { sock: Socket; first: Promise<string> } => {
+        const sock = connectTcp(port, '127.0.0.1');
+        sock.on('error', () => undefined);
+        const first = new Promise<string>((r) => sock.once('data', (b) => r(b.toString('latin1'))));
+        sock.write(
+          `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+            `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: ${protocols}\r\n\r\n`,
+        );
+        return { sock, first };
+      };
+      // A held client with a header ws would refuse: 400 at once, the connector asked nothing.
+      assert.match(await raw('/v1/connect?name=prod', `${SUBPROTOCOL}, token.${CLIENT},`).first, /^HTTP\/1\.1 400 /);
+      await sleep(50);
+      assert.equal(conn.queued(), 0);
+      // A client that sends a bad frame once paired.
+      const c = raw('/v1/connect?name=prod', `${SUBPROTOCOL}, token.${CLIENT}`);
+      const s = await conn.session();
+      // The data socket's header with a trailing comma: 400, and the id stays usable.
+      assert.match(await raw(`/v1/connector/accept?id=${String(s.id)}`, `${CONNECTOR_SUBPROTOCOL}, token.${CONN},`).first, /^HTTP\/1\.1 400 /);
+      assert.ok(logs.some((l) => l.why === 'protocol header'));
+      const d = await acceptData(url, s.id, CONN);
+      assert.ok(isWs(d));
+      assert.match(await c.first, /^HTTP\/1\.1 101 /);
+      // Unmasked, so invalid from a client (RFC 6455 section 5.1): the relay closes it, and lives.
+      const dClosed = closed(d);
+      c.sock.write(Buffer.from([0x82, 0x01, 0x41]));
+      assert.equal(await dClosed, 1011);
+      assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
+      conn.ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('parses a subprotocol header as ws does', () => {
+    assert.deepEqual(parseProtocols(undefined), []);
+    assert.deepEqual(parseProtocols('a, b,\tc'), ['a', 'b', 'c']);
+    for (const h of ['a,', ',a', 'a,,b', 'a, a', '', 'a b', 'a/b', 'a;b']) assert.equal(parseProtocols(h), undefined, h);
+  });
+
+  it('hands a session to the next connector when the oldest is silent, and drops a dead one', async () => {
+    const logs: LogEvent[] = [];
+    const { relay, url } = await startRelay({ acceptTimeoutMs: 400 }, logs);
+    try {
+      // The oldest is dead (no pongs, no answers); the second works.
+      const dead = asFake(await connector(url, 'prod', CONN, { mode: 'manual', autoPong: false, from: '192.0.2.1' }));
+      const live = asFake(await connector(url, 'prod', CONN_B, { mode: 'accept', sshd: sshdPort, from: '192.0.2.2' }));
+      const t0 = Date.now();
+      const c = await client(url, 'prod');
+      assert.ok(isWs(c), String(c));
+      assert.ok(Date.now() - t0 >= 150, 'after half the accept timeout');
+      assert.equal((await nextMessage(c)).toString(), 'SSH-2.0-fake\r\n');
+      const moved = logs.find((l) => l.event === 'handover')!;
+      assert.deepEqual([moved.from, moved.to], ['192.0.2.1', '192.0.2.2']);
+      // The dead one didn't answer the probe: dropped, so the next client goes straight on.
+      assert.equal(await dead.closed, 1006);
+      assert.ok(logs.some((l) => l.event === 'connector-down' && l.connector === '192.0.2.1' && l.why === 'no pong'));
+      // Its late accept: the session is the other token's now.
+      assert.equal(await acceptData(url, (await dead.session()).id, CONN), 404);
+      const t1 = Date.now();
+      const next = await client(url, 'prod');
+      assert.ok(isWs(next));
+      assert.ok(Date.now() - t1 < 150, 'no wait for a dead connector');
+      c.close();
+      next.close();
+      live.ws.close();
+    } finally {
+      await relay.close();
+    }
+    // A slow but live oldest one stays (it answers the probe), though the session moves.
+    const slow = await startRelay({ acceptTimeoutMs: 400 }, logs);
+    try {
+      const first = asFake(await connector(slow.url, 'prod', CONN, { mode: 'manual' }));
+      asFake(await connector(slow.url, 'prod', CONN_B, { mode: 'accept', sshd: sshdPort }));
+      const c = await client(slow.url, 'prod');
+      assert.ok(isWs(c));
+      await sleep(300);
+      assert.equal(first.ws.readyState, WebSocket.OPEN);
+      assert.equal(slow.relay.connectors(), 2);
+      c.close();
+    } finally {
+      await slow.relay.close();
+    }
+  });
+
+  it('a side that goes without a close frame (1006) gives the other 1011', async () => {
+    const logs: LogEvent[] = [];
+    const { relay, url } = await startRelay({}, logs);
+    try {
+      const conn = asFake(await connector(url, 'prod', CONN, { mode: 'manual' }));
+      const pendingClient = held(url, 'prod');
+      const s = await conn.session();
+      const d = await acceptData(url, s.id, CONN);
+      assert.ok(isWs(d));
+      const c = await pendingClient;
+      assert.ok(isWs(c));
+      const done = closed(c);
+      d.terminate();
+      assert.equal(await done, 1011);
+      assert.ok(logs.some((l) => l.event === 'close' && l.why === 'connector closed 1006'));
+      conn.ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('sends the connector an IP address as the client, or ?', async () => {
+    const { relay, url } = await startRelay();
+    try {
+      const conn = asFake(await connector(url, 'prod', CONN, { mode: 'manual' }));
+      void held(url, 'prod', { from: 'not-an-address' });
+      assert.equal((await conn.session()).client, '?');
+      void held(url, 'prod', { from: '2001:db8::5' });
+      assert.equal((await conn.session()).client, '2001:db8::5');
+    } finally {
+      await relay.close();
+    }
+  });
+
   it('without connectors, the pairing endpoints are off', async () => {
     const { relay, url } = await startRelay({ connectors: [], clients: [] });
     try {
@@ -806,6 +931,27 @@ describe('pairing settings', () => {
     assert.throws(() => createRelay({ ...base, clients: [{ token: CONN, names: ['*'] }] }, '0'), /twice/);
   });
 
+  it('never prints a token that sits in the wrong column (review)', () => {
+    const tok = `mdrbc-${'ab'.repeat(32)}`;
+    const ctok = 'cd'.repeat(32);
+    const short = 'A_32_character_client_token_xyz1';
+    for (const [env, re, secret] of [
+      [{ RELAY_CONNECTORS_FILE: file('s1', `${tok} prod\n`), RELAY_TOKEN: V1 }, /line 1: field 1 \(it looks like a token: columns swapped\?\) is not a name/, tok],
+      [{ RELAY_CONNECTORS_FILE: file('s2', `prod ${CONN}\n`), RELAY_CLIENTS_FILE: file('s3', `${ctok} ${short}\n`) }, /field 2 \(it looks like a token/, short],
+      [{ RELAY_CONNECTORS_FILE: file('s4', `prod ${CONN} ${tok}\n`), RELAY_TOKEN: V1 }, /field 3 \(it looks like a token/, tok],
+    ] as const) {
+      let message = '';
+      assert.throws(() => loadConfig(env), (e: Error) => ((message = e.message), re.test(e.message)), JSON.stringify(re));
+      assert.ok(!message.includes(secret), message);
+    }
+  });
+
+  it('refuses a token starting with #, which a file would take for a comment (review)', () => {
+    assert.throws(() => loadConfig({ RELAY_TOKEN: `#${V1}`, RELAY_TARGETS: 'a:22' }), /must not start with #/);
+    assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('h1', `prod mdrbc-x\nedge #${CONN}\n`), RELAY_TOKEN: V1 }), /line 1: the token must be at least 24/);
+    assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('h2', `edge #${CONN}\n`), RELAY_TOKEN: V1 }), /line 1: the token must not start with #/);
+  });
+
   it('connector tokens start with mdrbc-, and no other token does', () => {
     assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('c5', `prod ${V1}\n`), RELAY_TOKEN: CLIENT }), /must start with mdrbc-/);
     const conns = file('c6', `prod ${CONN}\n`);
@@ -821,6 +967,7 @@ describe('pairing settings', () => {
       [{ RELAY_CONNECTORS_FILE: file('c10', `prod mdrbc-short\n`), RELAY_TOKEN: V1 }, /line 1: the token must be at least 24/],
       [{ RELAY_CONNECTORS_FILE: file('c11', `prod ${CONN} 10.0.0.0/33\n`), RELAY_TOKEN: V1 }, /"10.0.0.0\/33" is not an address/],
       [{ RELAY_CONNECTORS_FILE: file('c12', `prod ${CONN} example.net\n`), RELAY_TOKEN: V1 }, /is not an address/],
+      [{ RELAY_CONNECTORS_FILE: file('c12z', `prod ${CONN} fe80::1%eth0\n`), RELAY_TOKEN: V1 }, /"fe80::1%eth0" is not an address/],
       [{ RELAY_CONNECTORS_FILE: file('c13', `# nothing\n`), RELAY_TOKEN: V1 }, /names no connector/],
       [{ RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('k5', `${CLIENT}\n`) }, /RELAY_CLIENTS_FILE line 1: expected/],
       [{ RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('k6', `${CLIENT} prod,Bad\n`) }, /"Bad" is not a name/],

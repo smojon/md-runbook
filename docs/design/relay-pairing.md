@@ -65,7 +65,7 @@ Messages:
 
 | Status | Where | Meaning |
 |---|---|---|
-| 400 | all | A URL, name, id, subprotocol or handshake the relay can't use. |
+| 400 | all | A URL, name, subprotocol header or handshake the relay can't use. A malformed id is just unknown: 404. |
 | 401 | all | An unknown token, or one of another kind. Counts as a failed check. |
 | 403 | all | The Origin; a name outside the token's scope; a connector outside its ranges. |
 | 404 | all | A path that is off (pairing mode not set); an unknown session id. |
@@ -92,12 +92,15 @@ The new endpoints accept a request with no Origin, with the relay's own, or with
   drains.
 - A text frame on a data or client socket ends the session.
 - One side closes: the other gets close 1000 after what is still queued. An error gives 1011.
+- A close is normal with 1000, 1001 or none (1005). Any other code, 1006 too, counts as an error.
 - `RELAY_MAX_SESSION_SECONDS` applies. Both sides then get 1000, cut 1 s later.
 
 ### Keepalive and close codes
 
 - The relay pings every socket each `RELAY_PING_SECONDS`: client, control and data. A missed
   pong cuts that socket.
+- A socket paused for backpressure isn't judged: its pongs wait unread. After the pause it gets
+  a full interval.
 - The connector pings every 30 s. It reconnects after silence of 2 × `ping` + 10 s.
 - Close codes, RFC 6455 section 7.4.1: 1000 normal, 1001 going away, 1008 policy, 1009 too big,
   1011 error.
@@ -114,6 +117,8 @@ The new endpoints accept a request with no Origin, with the relay's own, or with
 
 - Up to `RELAY_MAX_CONNECTORS_PER_NAME` connectors per name, 2 by default, for rollouts.
 - New sessions go to the oldest live connector. A second one logs `connector-duplicate`.
+- A connector silent on a session for 5 s gets a ping. No pong within 5 s more drops it.
+- The session then goes to the next live connector, if any, and the relay logs `handover`.
 - Two ops pods behind one name don't work: a stop request must reach the pod that runs the cell.
   Two pods need two names.
 - Two relays: the connector gets `MDRB_RELAY_URLS=wss://r1,wss://r2`. It runs one control loop
@@ -134,6 +139,7 @@ Three kinds of token:
 
 - A token of another kind gets 401 and counts as a failed check.
 - A connector token starts with `mdrbc-`; no other token may. The relay checks both at start.
+- No token starts with `#`: in the files, such a line is a comment.
 - A token in two places stops the relay at start. Only the v1 variables may repeat one, as before.
 - Every token: at least 24 RFC 7230 token characters. The relay compares SHA-256 digests, with
   every entry, in constant time.
@@ -161,7 +167,7 @@ Storage:
 - `RELAY_MAX_PER_NAME` caps client sessions per name, 32 by default.
 - Control sockets count per name, not per address: a cluster's connectors may share one.
 - New events: `connector-up` and `connector-down` (name, token name, source, why), and
-  `connector-duplicate`. A client that goes while held logs `left`.
+  `connector-duplicate`. A client that goes while held logs `left`; a session moved logs `handover`.
 - `open` and `close` gain `mode: "pair"`, the name, the session and the connector's address.
 - The session is its id's first 8 characters. Never a token, a whole id or data.
 

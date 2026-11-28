@@ -155,6 +155,8 @@ interface Connector {
   waiting: Set<Pending>;
   /** Closes it at relay shutdown. */
   shutdown(): void;
+  /** Pings it now; no pong within half the accept timeout drops it. */
+  probe(): void;
 }
 
 /** A client whose upgrade the relay holds until the connector's data socket arrives. */
@@ -171,8 +173,24 @@ interface Pending {
   connector: Connector;
   created: number;
   timer?: NodeJS.Timeout;
+  handover?: NodeJS.Timeout;
   /** Takes the relay's listeners off the held socket. */
   detach(): void;
+}
+
+/** RFC 7230 token characters, as in a subprotocol name. */
+const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/**
+ * The subprotocols offered, or undefined when ws would refuse the header: RFC 6455 section 4.1
+ * (item 10) asks for a list of tokens, each unique. As ws/lib/subprotocol.js: no empty element,
+ * no duplicate. Checked before any work, so ws never refuses an upgrade the relay accepted.
+ */
+export function parseProtocols(header: string | undefined): string[] | undefined {
+  if (header === undefined) return [];
+  const all = header.split(',').map((x) => x.replace(/^[ \t]+|[ \t]+$/g, ''));
+  if (all.some((x) => !TOKEN.test(x)) || new Set(all).size !== all.length) return undefined;
+  return all;
 }
 
 /** ws's own checks of a handshake, made before the relay holds an upgrade (ws's keyRegex). */
@@ -191,7 +209,12 @@ function handshakeOk(req: IncomingMessage): boolean {
  */
 function upgradeNow(wss: WebSocketServer, req: IncomingMessage, socket: Duplex, head: Buffer): WebSocket | undefined {
   let got: WebSocket | undefined;
-  wss.handleUpgrade(req, socket, head, (ws) => (got = ws));
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    // At once, before anything else: a bad frame from the peer is an 'error' event, and one with
+    // no listener ends the process (review of pairing mode). ws closes the socket itself.
+    ws.on('error', () => undefined);
+    got = ws;
+  });
   return got;
 }
 
@@ -313,6 +336,8 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     ended.set(id, { entry, at: now });
   };
   const short = (id: string): string => id.slice(0, 8);
+  /** The client's address as the connector gets it: an IP address, or `?`. */
+  const claim = (address: string): string => (isIP(address.replace(/^\[(.*)\]$/, '$1').replace(/%.*$/, '')) ? address : '?');
 
   const clientOf = (req: IncomingMessage): string => {
     if (config.trustProxy) {
@@ -403,9 +428,8 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     // /v1/ssh keeps its rule (any origin while RELAY_ORIGINS is empty); pairing's are stricter.
     if (endpoint === 'ssh' ? config.origins.length > 0 && !(origin && config.origins.includes(origin)) : !pairOriginOk(req))
       return refuse(403, `origin ${origin ?? '-'}`);
-    const offered = String(req.headers['sec-websocket-protocol'] ?? '')
-      .split(',')
-      .map((p) => p.trim());
+    const offered = parseProtocols(req.headers['sec-websocket-protocol']);
+    if (!offered) return refuse(400, 'protocol header');
     const wanted = endpoint === 'ssh' || endpoint === 'connect' ? SUBPROTOCOL : CONNECTOR_SUBPROTOCOL;
     if (!offered.includes(wanted)) return refuse(400, 'protocol version');
     const given = offered.find((p) => p.startsWith('token.'))?.slice('token.'.length) ?? '';
@@ -437,7 +461,8 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     if ((perClient.get(key) ?? 0) >= config.maxPerClient) return refuse(429, 'client limit', { token });
     // ws puts its own 'error' listener on the socket from here on.
     socket.removeListener('error', destroySocket);
-    wss.handleUpgrade(req, socket, head, (ws) => pipe(ws, client, key, token, target, allowed === 'any'));
+    const ws = upgradeNow(wss, req, socket, head);
+    if (ws) pipe(ws, client, key, token, target, allowed === 'any');
   });
 
   function pipe(ws: WebSocket, client: string, key: string, token: string, target: string, publicOnly: boolean): void {
@@ -518,12 +543,34 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     add(perName, name, 1);
     p.timer = setTimeout(() => fail(p, 504, 'accept timeout'), acceptTimeoutMs);
     p.timer.unref();
-    connector.ws.send(JSON.stringify({ t: 'session', id, client }));
+    p.handover = setTimeout(() => handOver(p), acceptTimeoutMs / 2);
+    p.handover.unref();
+    connector.ws.send(JSON.stringify({ t: 'session', id, client: claim(client) }));
   }
+
+  /**
+   * A connector that hasn't answered a session in half the accept timeout may be stale (a
+   * network blip, and it came back as a second connector). Probe it, and hand the session to the
+   * next live connector of the name, if any. Oldest-first stays the rule otherwise: a stolen
+   * token's second connector gets nothing while the first answers.
+   */
+  const handOver = (p: Pending): void => {
+    if (!pending.has(p.id)) return;
+    const silent = p.connector;
+    silent.probe();
+    const next = connectors.get(p.name)?.find((c) => c !== silent && c.ws.readyState === WebSocket.OPEN);
+    if (!next) return;
+    silent.waiting.delete(p);
+    p.connector = next;
+    next.waiting.add(p);
+    log({ event: 'handover', mode: 'pair', client: p.client, token: p.token, name: p.name, session: short(p.id), from: silent.address, to: next.address });
+    next.ws.send(JSON.stringify({ t: 'session', id: p.id, client: claim(p.client) }));
+  };
 
   /** Takes a held client off the waiting list; `release`: its place in the caps goes too. */
   const unhold = (p: Pending, release: boolean): void => {
     clearTimeout(p.timer);
+    clearTimeout(p.handover);
     pending.delete(p.id);
     p.connector.waiting.delete(p);
     p.detach();
@@ -564,7 +611,26 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     const since = Date.now();
     let down = false;
     let alive = true;
-    const c: Connector = { ws, name, entry, address, waiting: new Set(), shutdown: () => gone('relay stopping', () => closeSoon(ws, 1001)) };
+    let lastPong = since;
+    let probing = false;
+    const c: Connector = {
+      ws,
+      name,
+      entry,
+      address,
+      waiting: new Set(),
+      shutdown: () => gone('relay stopping', () => closeSoon(ws, 1001)),
+      probe: () => {
+        if (probing || down) return;
+        probing = true;
+        const sent = Date.now();
+        ws.ping();
+        setTimeout(() => {
+          probing = false;
+          if (lastPong < sent) gone('no pong', () => ws.terminate());
+        }, acceptTimeoutMs / 2).unref();
+      },
+    };
     const gone = (why: string, end: () => void): void => {
       if (down) return;
       down = true;
@@ -601,7 +667,10 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     });
     ws.on('close', () => gone('closed', () => undefined));
     ws.on('error', (e: Error & { code?: string }) => gone(`error ${e.code ?? e.message}`, () => undefined));
-    ws.on('pong', () => (alive = true));
+    ws.on('pong', () => {
+      alive = true;
+      lastPong = Date.now();
+    });
     const ping = setInterval(() => {
       if (!alive) return gone('no pong', () => ws.terminate());
       alive = false;
@@ -634,18 +703,21 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       log({ event: 'left', mode: 'pair', client: p.client, token: p.token, name: p.name, session: short(p.id), ms: Date.now() - p.created });
       return refuse(410, 'client left', { token, session: short(id) });
     }
+    // The data socket first, the client last: a failure leaves the client plain HTTP to read.
+    socket.removeListener('error', destroySocket);
+    const dws = upgradeNow(dataWss, req, socket, head);
+    if (!dws) {
+      // ws answered the connector itself, or its socket had ended.
+      release();
+      log({ event: 'refused', mode: 'pair', client: p.client, why: 'data socket', status: 503, token: p.token, name: p.name, session: short(p.id) });
+      return refuseSocket(client, 503);
+    }
     client.removeListener('error', destroySocket);
     const cws = upgradeNow(wss, p.req, client, Buffer.concat([p.head, ...p.early]));
     if (!cws) {
       release();
-      return refuse(410, 'client left', { token, session: short(id) });
-    }
-    socket.removeListener('error', destroySocket);
-    const dws = upgradeNow(dataWss, req, socket, head);
-    if (!dws) {
-      release();
-      closeSoon(cws, 1011);
-      log({ event: 'refused', mode: 'pair', client: p.client, why: 'data socket', token: p.token, name: p.name, session: short(p.id) });
+      closeSoon(dws, 1011);
+      log({ event: 'left', mode: 'pair', client: p.client, token: p.token, name: p.name, session: short(p.id), ms: Date.now() - p.created });
       return;
     }
     pair(cws, dws, p, address);

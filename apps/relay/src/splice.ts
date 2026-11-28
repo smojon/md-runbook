@@ -50,6 +50,9 @@ export interface End {
   buffered(): number;
 }
 
+/** Close codes that end a session normally: 1000 normal, 1001 going away, 1005 no code. */
+const NORMAL_CLOSE = new Set([1000, 1001, 1005]);
+
 /** What a WebSocket end calls its events in the log. */
 export interface WsLabels {
   closed: string;
@@ -65,6 +68,9 @@ export interface WsLabels {
 export function wsEnd(ws: WebSocket, labels: WsLabels, pingIntervalMs: number): End {
   let waiting = false;
   let ping: NodeJS.Timeout | undefined;
+  // Paused by the splice for backpressure: the relay doesn't read it, so can't see its pongs.
+  let held = false;
+  let alive = true;
   return {
     write(b, room) {
       ws.send(b, () => {
@@ -77,15 +83,26 @@ export function wsEnd(ws: WebSocket, labels: WsLabels, pingIntervalMs: number): 
       waiting = true;
       return false;
     },
-    pause: () => ws.pause(),
-    resume: () => ws.resume(),
+    pause: () => {
+      held = true;
+      ws.pause();
+    },
+    resume: () => {
+      // A full ping interval from here: its pongs waited unread while it was paused.
+      held = false;
+      alive = true;
+      ws.resume();
+    },
     start(on) {
       ws.on('message', (data: Buffer, isBinary: boolean) => (isBinary ? on.data(data) : on.failed(labels.text)));
-      ws.on('close', () => on.closed(labels.closed));
+      // 1000, 1001 and 1005 (no code) are normal ends; anything else, 1006 above all (the socket
+      // went without a close frame, RFC 6455 section 7.4.1), is not: the other side gets 1011.
+      ws.on('close', (code: number) => (NORMAL_CLOSE.has(code) ? on.closed(labels.closed) : on.failed(`${labels.closed} ${code}`)));
       ws.on('error', () => on.failed(labels.error));
-      let alive = true;
       ws.on('pong', () => (alive = true));
       ping = setInterval(() => {
+        // While paused it isn't judged: a slow reader on the other side isn't this peer's fault.
+        if (held) return;
         if (!alive) return on.failed(labels.pong, true);
         alive = false;
         ws.ping();

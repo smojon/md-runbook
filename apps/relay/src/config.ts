@@ -101,9 +101,20 @@ export const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Connector tokens start with this, and no other token may: a token in the wrong place shows. */
 export const CONNECTOR_PREFIX = 'mdrbc-';
 
+/**
+ * A field of a file line as an error message may show it: never one that may be a token (24
+ * characters or more, or a connector's prefix). Columns swapped, a token would be printed in the log.
+ */
+function shown(field: string, column: number): string {
+  if (field.length >= 24 || field.startsWith(CONNECTOR_PREFIX)) return `field ${column} (it looks like a token: columns swapped?)`;
+  return JSON.stringify(field);
+}
+
 /** Why a token can't be used, or undefined. Never says the token itself. */
 function tokenProblem(t: string): string | undefined {
   if (t.length < 24) return 'must be at least 24 characters (e.g. `openssl rand -hex 32`)';
+  // In the files a line starting with # is a comment: such a token would vanish without a word.
+  if (t.startsWith('#')) return 'must not start with # (in the files, that line is a comment)';
   // A browser sends the token as a WebSocket subprotocol (`token.<token>`), which allows only
   // RFC 7230 token characters: `new WebSocket` throws on base64's `/` and `=`, so refuse them here.
   if (!TOKEN_CHARS.test(t))
@@ -115,7 +126,8 @@ function tokenProblem(t: string): string | undefined {
 export function parseRange(s: string): SourceRange | undefined {
   const m = /^([^/]+)(?:\/(\d{1,3}))?$/.exec(s);
   if (!m) return undefined;
-  const fam = isIP(m[1]!);
+  // No zone (fe80::1%eth0): isIP takes it, a range has none.
+  const fam = m[1]!.includes('%') ? 0 : isIP(m[1]!);
   if (fam === 0) return undefined;
   const max = fam === 4 ? 32 : 128;
   const prefix = m[2] === undefined ? max : Number(m[2]);
@@ -136,13 +148,13 @@ function readConnectors(path: string): ConnectorEntry[] {
     const at = `RELAY_CONNECTORS_FILE line ${n}`;
     if (fields.length < 2 || fields.length > 3) throw new Error(`${at}: expected \`name token [ranges]\``);
     const [name, token, ranges] = fields as [string, string, string | undefined];
-    if (!NAME.test(name)) throw new Error(`${at}: ${JSON.stringify(name)} is not a name (a-z, 0-9 and -, up to 63, not starting with -)`);
+    if (!NAME.test(name)) throw new Error(`${at}: ${shown(name, 1)} is not a name (a-z, 0-9 and -, up to 63, not starting with -)`);
     const problem = tokenProblem(token);
     if (problem) throw new Error(`${at}: the token ${problem}`);
     if (!token.startsWith(CONNECTOR_PREFIX)) throw new Error(`${at}: a connector token must start with ${CONNECTOR_PREFIX}`);
     const sources = list(ranges).map((r) => {
       const range = parseRange(r);
-      if (!range) throw new Error(`${at}: ${JSON.stringify(r)} is not an address or a range such as 203.0.113.0/24`);
+      if (!range) throw new Error(`${at}: ${shown(r, 3)} is not an address or a range such as 203.0.113.0/24`);
       return range;
     });
     return { name, token, sources };
@@ -160,7 +172,7 @@ function readClients(path: string): ClientEntry[] {
     const all = list(names);
     if (!(all.length === 1 && all[0] === '*')) {
       const bad = all.find((x) => !NAME.test(x));
-      if (bad !== undefined || all.length === 0) throw new Error(`${at}: ${JSON.stringify(bad ?? names)} is not a name, nor *`);
+      if (bad !== undefined || all.length === 0) throw new Error(`${at}: ${shown(bad ?? names, 2)} is not a name, nor *`);
     }
     return { token, names: all };
   });
