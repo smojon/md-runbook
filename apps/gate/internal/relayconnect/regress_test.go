@@ -1,6 +1,8 @@
 package relayconnect
 
 import (
+	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,86 @@ import (
 
 	"github.com/smojon/md-runbook/apps/gate/internal/wsclient"
 )
+
+// The relay's review fixes (pair-relay c5de340).
+
+// A late accept (the relay handed the session to another connector): 404 on the accept socket
+// drops that session only. No 5-minute wait, the control socket stays, the next offer pairs.
+func TestLateAccept404(t *testing.T) {
+	fr := newFakeRelay(t, false)
+	fr.acceptStatus = http.StatusNotFound
+	sshd := newSSHD(t, nil)
+	h := newHarness(t, sshd.ln.Addr().String(), fr.url())
+	h.start(t)
+	ctl := recv(t, fr.ctl, "the control socket")
+	offer(t, ctl, newID(), "203.0.113.5")
+	if ev := h.log.waitEvent(t, "relay-session-failed", 1); !strings.Contains(ev["why"], "404") {
+		t.Fatalf("%v", ev)
+	}
+	recv(t, sshd.closed, "sshd closed")
+	fr.mu.Lock()
+	fr.acceptStatus = 0
+	fr.mu.Unlock()
+	offer(t, ctl, newID(), "203.0.113.5")
+	recv(t, fr.accepts, "the next data socket")
+	select {
+	case d := <-h.sleeps:
+		t.Fatalf("the control loop backed off (%v)", d)
+	default:
+	}
+	if n := len(h.log.events("relay-down")) + len(h.log.events("relay-refused")); n != 0 {
+		t.Fatalf("the control socket went down:\n%s", h.log.String())
+	}
+}
+
+// client "?": no claim. Nothing dropped, no client in the sessions file.
+func TestClientQuestionMark(t *testing.T) {
+	fr := newFakeRelay(t, false)
+	sshd := newSSHD(t, nil)
+	h := newHarness(t, sshd.ln.Addr().String(), fr.url())
+	h.start(t)
+	ctl := recv(t, fr.ctl, "the control socket")
+	offer(t, ctl, newID(), "?")
+	recv(t, fr.accepts, "the data socket")
+	remote := recv(t, sshd.remotes, "the sshd connection").(*net.TCPAddr)
+	ev := h.log.waitEvent(t, "relay-session", 1)
+	if ev["client"] != "" || ev["client_dropped"] != "" {
+		t.Fatalf("%v", ev)
+	}
+	file := filepath.Join(h.r.sessionsDir, SessionFileName(remote.IP, remote.Port))
+	b, err := os.ReadFile(file)
+	for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); b, err = os.ReadFile(file) {
+		time.Sleep(10 * time.Millisecond) // written just after the relay-session line
+	}
+	var m map[string]any
+	if err != nil || json.Unmarshal(b, &m) != nil {
+		t.Fatalf("%s %v", b, err)
+	}
+	if _, has := m["client"]; has {
+		t.Fatalf("a client in %s", b)
+	}
+}
+
+// The client's odd close code reaches the data socket as 1011: an ordinary end, not an error.
+func TestRelayClosesDataSocket1011(t *testing.T) {
+	fr := newFakeRelay(t, false)
+	sshd := newSSHD(t, nil)
+	h := newHarness(t, sshd.ln.Addr().String(), fr.url())
+	h.start(t)
+	ctl := recv(t, fr.ctl, "the control socket")
+	offer(t, ctl, newID(), "203.0.113.5")
+	a := recv(t, fr.accepts, "the data socket")
+	a.c.WriteClose(wsclient.CloseInternalError, "")
+	_, _, err := a.c.ReadMessage()
+	var ce *wsclient.CloseError
+	if !errors.As(err, &ce) || ce.Code != wsclient.CloseInternalError {
+		t.Fatalf("the connector answered %v", err)
+	}
+	if end := h.log.waitEvent(t, "relay-session-end", 1); end["why"] != "relay closed 1011" {
+		t.Fatalf("%v", end)
+	}
+	recv(t, sshd.closed, "sshd closed")
+}
 
 // Review of pair-go (2026-11-28).
 

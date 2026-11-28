@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -22,6 +23,9 @@ import (
 // session runs one session (section 1.2): sshd first, then the data socket, then the splice.
 func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, tok, id, claim string, ping time.Duration) {
 	short := id[:8]
+	if claim == "?" {
+		claim = "" // the relay's word for "no address"
+	}
 	ip := ParseClient(claim)
 	client := ""
 	if ip != nil {
@@ -41,12 +45,19 @@ func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, t
 	ws, err := r.dial(ctx, base+AcceptPath+"?id="+url.QueryEscape(id), tok, MaxFrame, r.acceptTimeout)
 	if err != nil {
 		// Only this session is dropped (sshd closes); the control socket goes on.
+		// Never the 5-minute wait: that is for control-socket handshakes. A 404 here is a late
+		// accept: the relay gave the session to another connector of the name (no pong in time).
 		why := err.Error()
 		var he *wsclient.HandshakeError
-		if errors.As(err, &he) && he.Status == 410 {
-			why = "the session ended before it paired (410: the client left or waited too long)"
+		if errors.As(err, &he) {
+			switch he.Status {
+			case http.StatusGone:
+				why = "the session ended before it paired (410: the client left or waited too long)"
+			case http.StatusNotFound:
+				why = "the relay no longer has this session (404: too late, or handed to another connector)"
+			}
 		}
-		r.log.event("relay-session-failed", "relay", base, "session", short, "client", client, "why", why)
+		r.log.limited("session-failed", "relay-session-failed", "relay", base, "session", short, "client", client, "why", why)
 		return
 	}
 	defer ws.Close()
@@ -232,7 +243,7 @@ func (r *Runner) prepareSessionsDir() {
 type SessionFile struct {
 	Time    string `json:"time"`
 	Relay   string `json:"relay"`
-	Client  string `json:"client"`
+	Client  string `json:"client,omitempty"` // none when the relay claimed none
 	Session string `json:"session"`
 }
 
