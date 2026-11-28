@@ -19,7 +19,7 @@ import type { Duplex } from 'node:stream';
 import { KeyPair, NodeStream, SshAlgorithms, SshAuthenticatingEventArgs, SshServerSession, SshSessionConfiguration } from '@microsoft/dev-tunnels-ssh';
 import { WebSocket, WebSocketServer } from 'ws';
 import { RemoteShell, generateKey } from '@md-runbook/ssh';
-import { RELAY_CHUNK, RelayConnectError, connectRelay, openRelaySocket, relayDuplex } from '@md-runbook/ssh/node';
+import { RELAY_CHUNK, RelayConnectError, connectRelay, openRelaySocket, relayBases, relayDuplex, relayUrlProblem } from '@md-runbook/ssh/node';
 import { RELAY_CONNECT_USAGE, RelayConnectIo, relayConnectCommand } from '../src/cli/relayConnect';
 import { playShell } from './fakeShell';
 
@@ -57,7 +57,13 @@ class FakeRelay {
   /** Sizes of the frames the relay got. */
   frames: number[] = [];
   held: Duplex[] = [];
-  private wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, handleProtocols: (p) => (p.has('mdrb-relay.v1') ? 'mdrb-relay.v1' : false) });
+  /** A hostile relay: picks the offered `token.<t>` as its subprotocol. */
+  pickToken = false;
+  private wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    handleProtocols: (p) => (this.pickToken ? ([...p].find((x) => x.startsWith('token.')) ?? false) : p.has('mdrb-relay.v1') ? 'mdrb-relay.v1' : false),
+  });
 
   get url(): string {
     return `ws://127.0.0.1:${this.port}`;
@@ -304,7 +310,18 @@ describe('connectRelay', () => {
     assert.match(await fail('ftp://relay.example.net', TOKEN), /needs wss:\/\//);
     assert.match(await fail('wss://relay.example.net/?x=1', TOKEN), /no user, query or fragment/);
     assert.match(await fail('wss://user@relay.example.net', TOKEN), /not a relay address/);
-    assert.match(await fail(relays[0]!.url, 'a/b='), /can't carry \("\/"\)/);
+    // The bad character is described, never shown (it is part of a secret).
+    const tokenWords: [string, RegExp][] = [
+      ['secret/part=', /holds punctuation that is not allowed/],
+      ['secret part', /holds a space/],
+      ['secret\x01part', /holds a control character/],
+      ['secretépart', /holds a non-ASCII character/],
+    ];
+    for (const [token, words] of tokenWords) {
+      const m = await fail(relays[0]!.url, token);
+      assert.match(m, words);
+      assert.ok(!m.includes('secret') && !/["/=é\x01]/.test(m.replace(/such as .*\)/, '')), m);
+    }
     assert.match(await fail(relays[0]!.url, ''), /empty/);
     assert.match(await fail(relays[0]!.url, TOKEN, 'Prod'), /not a host name/);
     assert.match(await fail(relays[0]!.url, TOKEN, '-x'), /not a host name/);
@@ -327,11 +344,68 @@ describe('connectRelay', () => {
   it('never retried once open: a relay that closes at once ends the stream, the next is not asked', async () => {
     reset();
     const [first, second] = relays as [FakeRelay, FakeRelay];
-    first.mode = { kind: 'ws', take: (ws) => ws.close(1011) };
+    first.mode = { kind: 'ws', take: (ws) => ws.close(1000) };
     const stream = await connectRelay({ relays: [first, second].map((r) => ({ url: r.url, token: TOKEN })), name: 'x' });
     // NodeStream.read() resolves null at the end of the stream.
     assert.equal(await stream.read(1024), null);
     assert.equal(second.seen.length, 0);
+  });
+
+  it('a close with another code than 1000/1001/1005 is an error, not a clean end', async () => {
+    reset();
+    const r = relays[0]!;
+    for (const code of [1011, 1008, 4001]) {
+      r.mode = { kind: 'ws', take: (ws) => ws.close(code) };
+      const stream = await connectRelay({ relays: [{ url: r.url, token: TOKEN }], name: 'x' });
+      await assert.rejects(stream.read(1024), new RegExp(`the relay closed the connection \\(${code}\\)`));
+    }
+    // A cut (1006): the relay's socket destroyed without a close frame.
+    r.mode = { kind: 'ws', take: (ws) => ws.terminate() };
+    const cut = await connectRelay({ relays: [{ url: r.url, token: TOKEN }], name: 'x' });
+    await assert.rejects(cut.read(1024), /the relay closed the connection \(1006\)/);
+    r.mode = { kind: 'ws', take: (ws) => ws.close(1001) };
+    assert.equal(await (await connectRelay({ relays: [{ url: r.url, token: TOKEN }], name: 'x' })).read(1024), null);
+  });
+
+  it("a relay that picks the offered token as subprotocol is refused, and the token isn't shown", async () => {
+    reset();
+    const [bad, good] = relays as [FakeRelay, FakeRelay];
+    bad.pickToken = true;
+    try {
+      const e = await openRelaySocket({ relays: [{ url: bad.url, token: TOKEN }], name: 'x' }).catch((e: RelayConnectError) => e);
+      assert.ok(e instanceof RelayConnectError);
+      assert.equal(e.failures[0]!.message, 'the relay chose another subprotocol than mdrb-relay.v1');
+      assert.ok(!e.message.includes(TOKEN));
+      // And the next relay is tried.
+      const { ws, url } = await openRelaySocket({ relays: [bad, good].map((x) => ({ url: x.url, token: TOKEN })), name: 'x' });
+      assert.equal(url, good.url);
+      ws.terminate();
+      // relay-connect's stderr either.
+      const io = testIo({ env: { MDRB_RELAY_TOKEN: TOKEN } });
+      assert.equal(await relayConnectCommand(['--relay', bad.url, '--name', 'x'], io), 255);
+      assert.match(io.err(), /chose another subprotocol/);
+      assert.ok(!io.err().includes(TOKEN));
+      await until('the closes at the relays', () => bad.closes.length === 3 && good.closes.length === 1);
+    } finally {
+      bad.pickToken = false;
+    }
+  });
+
+  it('relay addresses in any case, with a path, or ws:/ with one slash, reach the same endpoints', async () => {
+    reset();
+    const r = relays[0]!;
+    const port = r.port;
+    assert.deepEqual(relayBases('WSS://Relay.Example.NET/'), { ws: 'wss://relay.example.net', http: 'https://relay.example.net' });
+    assert.deepEqual(relayBases('HTTPS://relay.example.net:8443/mdrb//'), { ws: 'wss://relay.example.net:8443/mdrb', http: 'https://relay.example.net:8443/mdrb' });
+    assert.deepEqual(relayBases('http://localhost:8022'), { ws: 'ws://localhost:8022', http: 'http://localhost:8022' });
+    for (const url of [`WS://127.0.0.1:${port}`, `ws:/127.0.0.1:${port}`, `HTTP://LOCALHOST:${port}/`]) {
+      assert.equal(relayUrlProblem(url), undefined, url);
+      const { ws } = await openRelaySocket({ relays: [{ url, token: TOKEN }], name: 'x' });
+      ws.terminate();
+    }
+    assert.equal(r.seen.length, 3);
+    // The relay's side of those closes, before the next test counts closes.
+    await until('the closes at the relay', () => r.closes.length === 3);
   });
 
   it('a 1 MiB write goes in frames of at most 64 KiB and comes back whole; end closes with 1000', async () => {
@@ -474,18 +548,43 @@ describe('md-runbook relay-connect', () => {
     assert.equal(r.seen[0]!.token, TOKEN);
   });
 
-  it('the relay closing the connection: exit 0 (a note for an error code)', async () => {
+  it('the relay closing the connection: exit 0 for 1000/1001/no code, 255 for any other close or a cut', async () => {
     reset();
     const [r] = relays as [FakeRelay];
-    r.mode = { kind: 'ws', take: (ws) => ws.send(Buffer.from('bye'), () => ws.close(1000)) };
+    for (const close of [(ws: WebSocket) => ws.close(1000), (ws: WebSocket) => ws.close(1001), (ws: WebSocket) => ws.close()]) {
+      r.mode = { kind: 'ws', take: (ws) => ws.send(Buffer.from('bye'), () => close(ws)) };
+      const io = testIo({ env: { MDRB_RELAY_TOKEN: TOKEN } });
+      assert.equal(await relayConnectCommand(['--relay', r.url, '--name', 'x'], io), 0);
+      assert.equal(io.out().toString(), 'bye');
+      assert.equal(io.err(), '');
+    }
+    for (const [close, code] of [
+      [(ws: WebSocket) => ws.close(1011), 1011],
+      [(ws: WebSocket) => ws.close(4001), 4001],
+      [(ws: WebSocket) => ws.terminate(), 1006],
+    ] as const) {
+      r.mode = { kind: 'ws', take: close };
+      const io = testIo({ env: { MDRB_RELAY_TOKEN: TOKEN } });
+      assert.equal(await relayConnectCommand(['--relay', r.url, '--name', 'x'], io), 255, String(code));
+      assert.equal(io.err(), `md-runbook relay-connect: the relay closed the connection (${code})\n`);
+    }
+  });
+
+  it('a text frame: exit 255, and nothing after it reaches stdout', async () => {
+    reset();
+    const [r] = relays as [FakeRelay];
+    r.mode = {
+      kind: 'ws',
+      take: (ws) => {
+        ws.send(Buffer.from('before'));
+        ws.send('text');
+        ws.send(Buffer.from('after'));
+      },
+    };
     const io = testIo({ env: { MDRB_RELAY_TOKEN: TOKEN } });
-    assert.equal(await relayConnectCommand(['--relay', r.url, '--name', 'x'], io), 0);
-    assert.equal(io.out().toString(), 'bye');
-    assert.equal(io.err(), '');
-    r.mode = { kind: 'ws', take: (ws) => ws.close(1011) };
-    const io2 = testIo({ env: { MDRB_RELAY_TOKEN: TOKEN } });
-    assert.equal(await relayConnectCommand(['--relay', r.url, '--name', 'x'], io2), 0);
-    assert.match(io2.err(), /the relay closed the connection \(1011\)/);
+    assert.equal(await relayConnectCommand(['--relay', r.url, '--name', 'x'], io), 255);
+    assert.equal(io.out().toString(), 'before');
+    assert.match(io.err(), /the relay sent a text frame/);
   });
 
   it('every relay failing: exit 255, one line per relay', async () => {

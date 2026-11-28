@@ -344,14 +344,17 @@ Then `ssh ops-prod`. SSH runs end to end: the relay sees only encrypted traffic.
   `--token`: other users of the machine can read command lines.
 - **The token file:** on Linux and macOS, one that others can read gets a warning
   (`chmod 600` it). It holds a client token: a connector's token (`mdrbc-…`) is refused.
-- **Exit code:** `0` when the connection ended, `2` for wrong usage. `255` when no relay
-  connected or the connection failed: stderr says why, one line per relay.
+- **Exit code:** `0` when the relay closed the connection normally, `2` for wrong usage. `255`
+  when no relay connected (stderr has one line per relay) or the connection failed.
+- **A failed connection** is a cut, or a close with an error code (any code but `1000` or
+  `1001`). stderr names it: `the relay closed the connection (1011)`.
 - **Host keys:** `HostKeyAlias` names the host in `known_hosts`, so the key is pinned to the
   host, not to the relay. Never set `StrictHostKeyChecking no`: a relay or connector in the
   wrong hands could then pose as your host. Check the key the first time: the ops pod logs its
   fingerprint.
-- **A private CA** for the relay's certificate: set `NODE_EXTRA_CA_CERTS=ca.pem`. Node.js
-  checks certificates against its own list, not the system's.
+- **A private CA** for the relay's certificate: set `NODE_EXTRA_CA_CERTS` to the CA file's
+  absolute path. Node.js checks certificates against its own list, not the system's. A
+  relative path would be read from the folder ssh runs in.
 
 ### On Windows
 
@@ -363,7 +366,10 @@ ProxyCommand cmd /d /c md-runbook relay-connect --relay wss://relay1.example.net
 ProxyCommand "C:\Program Files\nodejs\node.exe" C:\Users\me\AppData\Roaming\npm\node_modules\md-runbook\cli.js relay-connect --relay wss://relay1.example.net --name prod-eu --token-file ~/.config/md-runbook/relay-token
 ```
 
-Not yet tested in CI on Windows.
+- **No `%USERPROFILE%`** or other `%NAME%`: ssh replaces `%` tokens such as `%h` and `%p`
+  in a `ProxyCommand`. An unknown one such as `%U` stops ssh. Use `~/` in `--token-file`, or
+  write `%%` for a `%`.
+- Not yet tested in CI on Windows.
 
 ## QR codes and labels
 

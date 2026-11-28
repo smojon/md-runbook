@@ -54,6 +54,7 @@ export {
   RelayConnectOptions,
   RelayEndpoint,
   openRelaySocket,
+  relayBases,
   relayDuplex,
   relayTokenProblem,
   relayUrlProblem,

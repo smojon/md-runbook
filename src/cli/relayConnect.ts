@@ -7,8 +7,9 @@
  * The token comes from a file or MDRB_RELAY_TOKEN, never from the command line: other users of
  * the machine can read a process's arguments. stdin is read only once the relay is open, so
  * nothing ssh sent is lost or sent to a relay that refused. Exit code: 0 when the relay closed
- * the connection (ssh sees the end), 255 when no relay could connect (one line per relay) or the
- * connection failed, 2 for a usage error.
+ * the connection normally (1000, 1001 or no code: ssh sees the end), 255 when no relay could
+ * connect (one line per relay) or the connection failed or was cut (any other close code), 2 for
+ * a usage error.
  */
 
 import * as fs from 'node:fs';
@@ -41,8 +42,8 @@ There is no --token: other users of the machine can read a command line.
     HostKeyAlias ops-prod
     ProxyCommand md-runbook relay-connect --relay wss://relay.example.net --name prod-eu --token-file ~/.config/md-runbook/relay-token
 
-Exit code: 0 the relay closed the connection, 255 no relay could connect (one line per relay)
-or the connection failed, 2 a usage error.
+Exit code: 0 the relay closed the connection normally (1000), 255 no relay could connect (one
+line per relay) or the connection failed or was cut, 2 a usage error.
 `;
 
 export interface RelayConnectIo {
@@ -178,6 +179,8 @@ export async function relayConnectCommand(argv: readonly string[], io: RelayConn
 
     // The relay → stdout, holding the relay while stdout is full.
     ws.on('message', (data: Buffer, isBinary: boolean) => {
+      // After a failure nothing more goes to ssh.
+      if (failed) return;
       if (!isBinary) {
         failed = 'the relay sent a text frame';
         ws.close(1003);
@@ -194,8 +197,9 @@ export async function relayConnectCommand(argv: readonly string[], io: RelayConn
       }
     });
     ws.on('error', (e: NodeJS.ErrnoException) => (failed ??= `connection failed (${e.code ?? e.message})`));
+    // 1000 and 1001 are a normal end (1005: no code given); any other (1006 cut, 1011 error…) fails.
     ws.on('close', (code: number) => {
-      if (!failed && code !== 1000 && code !== 1001 && code !== 1005) say(`the relay closed the connection (${code})`);
+      if (code !== 1000 && code !== 1001 && code !== 1005) failed ??= `the relay closed the connection (${code})`;
       finish();
     });
 

@@ -86,14 +86,28 @@ export function relayTokenProblem(token: string): string | undefined {
   if (token === '') return 'the token is empty';
   if (token.startsWith(CONNECTOR_TOKEN_PREFIX)) return `this is a connector's token (${CONNECTOR_TOKEN_PREFIX}…), not a client token: use the token the relay's operator gave you for clients`;
   const bad = [...token].find((ch) => !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]$/.test(ch));
-  return bad === undefined ? undefined : `the token holds a character a WebSocket subprotocol can't carry (${JSON.stringify(bad)})`;
+  if (bad === undefined) return undefined;
+  // Described, never shown: it is part of a secret.
+  const kind =
+    bad === ' ' || bad === '\t'
+      ? 'a space'
+      : /[\x00-\x1f\x7f]/.test(bad)
+        ? 'a control character'
+        : bad.codePointAt(0)! > 0x7f
+          ? 'a non-ASCII character'
+          : 'punctuation that is not allowed (such as / = , ; : " or brackets)';
+  return `the token holds ${kind}, which a WebSocket subprotocol can't carry`;
 }
 
-/** `wss://relay.example.net` or `https://…`: the WebSocket and HTTP bases, without trailing slashes. */
-function bases(url: string): { ws: string; http: string } {
-  const base = url.trim().replace(/\/+$/, '');
-  const ws = base.replace(/^http(s?):\/\//i, 'ws$1://');
-  return { ws, http: ws.replace(/^ws(s?):\/\//i, 'http$1://') };
+/**
+ * The WebSocket and HTTP bases of a relay address relayUrlProblem took, built from the parsed
+ * scheme, host and path (so WSS://, HTTPS:// and ws:/localhost work), without trailing slashes.
+ */
+export function relayBases(url: string): { ws: string; http: string } {
+  const u = new URL(url.trim());
+  const secure = u.protocol === 'wss:' || u.protocol === 'https:';
+  const rest = `//${u.host}${u.pathname.replace(/\/+$/, '')}`;
+  return { ws: `${secure ? 'wss' : 'ws'}:${rest}`, http: `${secure ? 'https' : 'http'}:${rest}` };
 }
 
 /** A refusal of /v1/connect in plain words (docs/design/relay-pairing.md, status codes). */
@@ -169,7 +183,7 @@ function causeOf(e: unknown): string {
 function tryRelay(relay: RelayEndpoint, name: string, timeoutMs: number): Promise<WebSocket> {
   const problem = relayUrlProblem(relay.url) ?? relayTokenProblem(relay.token);
   if (problem) return Promise.reject(new Error(problem));
-  const { ws: wsBase, http } = bases(relay.url);
+  const { ws: wsBase, http } = relayBases(relay.url);
   const started = Date.now();
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), timeoutMs);
@@ -206,7 +220,8 @@ function tryRelay(relay: RelayEndpoint, name: string, timeoutMs: number): Promis
         });
         ws.on('error', (e: NodeJS.ErrnoException) => fail(new Error(/handshake has timed out/i.test(e.message) ? timedOut().message : (e.code ?? e.message))));
         ws.once('open', () => {
-          if (ws.protocol !== RELAY_SUBPROTOCOL) return fail(new Error(`the relay chose subprotocol "${ws.protocol}"`));
+          // Never the value: a relay that picks the offered `token.<t>` would print the token.
+          if (ws.protocol !== RELAY_SUBPROTOCOL) return fail(new Error(`the relay chose another subprotocol than ${RELAY_SUBPROTOCOL}`));
           if (settled) return;
           // The host's first bytes (the SSH banner) may have come with the upgrade answer, and
           // ws would emit them before the caller's listeners are on: held until it resumes.
@@ -248,8 +263,8 @@ export async function openRelaySocket(options: RelayConnectOptions): Promise<{ w
  * An open relay WebSocket as a byte stream: binary frames in, writes out in frames of at most
  * RELAY_CHUNK. A write completes once its bytes are with the operating system, so at most one
  * write (and the stream's own buffer) waits towards the relay; a reader that stops reading
- * pauses the WebSocket (and so the relay, by TCP flow control). A text
- * frame is a protocol error. Ending the stream closes the WebSocket with 1000.
+ * pauses the WebSocket (and so the relay, by TCP flow control). A text frame, and a close with
+ * a code other than 1000, 1001 or 1005, are errors. Ending the stream closes with 1000.
  */
 export function relayDuplex(ws: WebSocket): Duplex {
   let paused = false;
@@ -285,6 +300,7 @@ export function relayDuplex(ws: WebSocket): Duplex {
     },
   });
   ws.on('message', (data: Buffer, isBinary: boolean) => {
+    if (stream.destroyed) return;
     if (!isBinary) {
       ws.close(1003);
       stream.destroy(new Error('the relay sent a text frame'));
@@ -295,7 +311,11 @@ export function relayDuplex(ws: WebSocket): Duplex {
       ws.pause();
     }
   });
-  ws.on('close', () => stream.push(null));
+  // A normal close ends the stream; any other (1006 cut, 1011 error…) is an error.
+  ws.on('close', (code: number) => {
+    if (code === 1000 || code === 1001 || code === 1005) stream.push(null);
+    else stream.destroy(new Error(`the relay closed the connection (${code})`));
+  });
   ws.on('error', (e) => stream.destroy(e));
   // openRelaySocket hands the socket over paused.
   ws.resume();
