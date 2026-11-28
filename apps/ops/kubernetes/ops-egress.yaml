@@ -1,6 +1,6 @@
 # Optional: where the ops pod (sshd and md-runbook-gate) may connect. Without it, it reaches
 # anything the cluster reaches; with it, only the cluster's DNS, the API server and, if you add
-# it, the run reports' host (report_to). Not the cloud's metadata address (169.254.169.254), not
+# them, the run reports' host (report_to) and the md-runbook relays. Not the cloud's metadata address (169.254.169.254), not
 # other namespaces' Services, not the internet. A compromised gate holds the host key and the
 # report token: this keeps it from sending them anywhere else. See README.md (Egress).
 #
@@ -54,3 +54,39 @@ spec:
     #         cidr: 198.51.100.0/24 # the report host's addresses
     #   ports:
     #     - { protocol: TCP, port: 443 }
+    # md-runbook relays (relay-connector.yaml), each by its fixed address, for example:
+    # - to:
+    #     - ipBlock:
+    #         cidr: 203.0.113.7/32 # relay1's address
+    #     - ipBlock:
+    #         cidr: 198.51.100.9/32 # relay2's address
+    #   ports:
+    #     - { protocol: TCP, port: 443 }
+    # A NetworkPolicy names no host, only addresses: give each relay a fixed one. The rule holds
+    # for the whole pod: the container ops reaches those addresses on 443 too. A compromised gate
+    # could send the host key there: a small way out, to machines you run.
+#
+# ---- Outbound only (with relay-connector.yaml) ----
+# Once every client goes through the relays, sshd needs no connection from the pod network.
+# Replace the ingress of the policy md-runbook-ops (in md-runbook-ops.yaml) with none, in your
+# copy of that file:
+#
+#   apiVersion: networking.k8s.io/v1
+#   kind: NetworkPolicy
+#   metadata:
+#     name: md-runbook-ops
+#     namespace: md-runbook-ops
+#   spec:
+#     podSelector:
+#       matchLabels:
+#         app.kubernetes.io/name: md-runbook-ops
+#     policyTypes: [Ingress]
+#     ingress: []
+#
+# or in place: kubectl -n md-runbook-ops patch networkpolicy md-runbook-ops --type=merge -p '{"spec":{"ingress":[]}}'
+# The connector still reaches sshd: it connects inside the pod, and a pod can't block its own
+# localhost (Kubernetes docs, NetworkPolicy, "What you can't do"). kubectl port-forward also
+# still works: the kubelet connects inside the pod too. The Service stays ClusterIP, or goes.
+# Break-glass without the relays: kubectl port-forward, or a LoadBalancer limited to your
+# addresses, applied by an admin and removed after (docs/features/ops-outbound.md). Nothing
+# falls back by itself.

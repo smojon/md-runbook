@@ -179,6 +179,9 @@ kubectl runs there:
 - **Next to the relay.** The same image as a service in the relay's compose file, with a
   kubeconfig you mount.
 
+Inside the cluster, the ops host can open no port at all. A connector dials out to Tailscale,
+Cloudflare or our own relay: see [without an open port](ops-outbound.md).
+
 Either way, every login goes to md-runbook-gate. Out of the box it runs signed runbooks only,
 and it logs every request.
 

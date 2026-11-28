@@ -1,0 +1,70 @@
+# Opt-in: the ops pod dials out to md-runbook relays, so it needs no inbound port
+# (docs/features/ops-outbound.md, "Through our own relay"). A strategic merge patch of the
+# Deployment in md-runbook-ops.yaml: it adds the container relay-connect, its token, and the
+# folder where it tells the gate who each session's client is. Apply it after md-runbook-ops.yaml,
+# with your relays and name below:
+#   printf 'mdrbc-%s\n' "$(openssl rand -hex 32)" > token   # its line in RELAY_CONNECTORS_FILE
+#   kubectl -n md-runbook-ops create secret generic md-runbook-ops-relay --from-file=token
+#   kubectl -n md-runbook-ops patch deployment md-runbook-ops --patch-file relay-connector.yaml
+# kubectl apply of md-runbook-ops.yaml keeps it (apply leaves what it didn't set). To remove it,
+# see the page above.
+#
+# What keeps it apart from the gate:
+#   - a container of its own, not ops: the gate's session cleanup spares only sshd's processes,
+#     and the gate's Jobs take the image of the container named ops;
+#   - no service account token: the pod mounts it in ops only (md-runbook-ops.yaml, api-token);
+#   - its token only here, from a Secret: never inline in env (the cells read every pod spec);
+#   - the sessions folder is read-only in ops: blocks running as ops can't forge a client there.
+# It listens on nothing: it dials sshd at 127.0.0.1:2222 inside the pod, and the relays over wss.
+# With ops-egress.yaml, allow the relays' addresses on TCP 443 (that file has the rule).
+spec:
+  template:
+    spec:
+      containers:
+        - name: relay-connect
+          # The ops image, the same as the container ops (pin both by the same digest). On an
+          # upgrade set both: kubectl set image deployment/md-runbook-ops ops=IMAGE relay-connect=IMAGE
+          image: ghcr.io/smojon/md-runbook-ops:latest
+          imagePullPolicy: IfNotPresent
+          command: [/usr/local/bin/md-runbook-relay-connect]
+          env:
+            # One or two relays, each dialled on its own (apps/relay/README.md, "Pairing mode").
+            - name: MDRB_RELAY_URLS
+              value: wss://relay1.example.net,wss://relay2.example.net
+            # This ops host's name on the relays: its line in RELAY_CONNECTORS_FILE, and what
+            # clients ask for (md-runbook relay-connect --name).
+            - name: MDRB_RELAY_NAME
+              value: prod-eu
+            - name: MDRB_RELAY_TOKEN_FILE
+              value: /etc/md-runbook-relay/token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - { name: relay-token, mountPath: /etc/md-runbook-relay, readOnly: true }
+            - { name: relay-sessions, mountPath: /run/md-runbook-relay }
+        # The gate reads the sessions files; it can't write them.
+        - name: ops
+          volumeMounts:
+            - { name: relay-sessions, mountPath: /run/md-runbook-relay, readOnly: true }
+      volumes:
+        # kubectl -n md-runbook-ops create secret generic md-runbook-ops-relay --from-file=token
+        - name: relay-token
+          secret:
+            secretName: md-runbook-ops-relay
+            defaultMode: 0440
+            items:
+              - { key: token, path: token }
+        # A file of about 150 bytes per open session (MDRB_RELAY_SESSIONS_DIR), in memory.
+        - name: relay-sessions
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

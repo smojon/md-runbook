@@ -245,6 +245,10 @@ spec:
         app.kubernetes.io/name: md-runbook-ops
     spec:
       serviceAccountName: md-runbook-ops
+      # The service account's token in the container ops only (the volume api-token below).
+      # Kubernetes' own mount would put it in every container: a second one, such as
+      # relay-connector.yaml's, gets none.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -292,6 +296,7 @@ spec:
             - { name: run, mountPath: /run/md-runbook-ops }
             - { name: state, mountPath: /var/lib/md-runbook-ops }
             - { name: log, mountPath: /var/log/md-runbook }
+            - { name: api-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
       volumes:
         # kubectl -n md-runbook-ops create configmap md-runbook-ops-keys --from-file=authorized_keys
         # SSH certificates, each optional: --from-file=user_ca, =authorized_principals and
@@ -328,6 +333,25 @@ spec:
         - name: log
           emptyDir:
             sizeLimit: 256Mi
+        # What Kubernetes mounts by default (kube-api-access-*), for the container ops only: the
+        # pod's token (1 hour, renewed by the kubelet; the API server's audience), the cluster's
+        # CA and the namespace. start.sh writes the gate's kubeconfig from them.
+        - name: api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  expirationSeconds: 3607
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - { key: ca.crt, path: ca.crt }
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        apiVersion: v1
+                        fieldPath: metadata.namespace
 ---
 # Inside the cluster only. For the app on a phone: a LoadBalancer (see README.md), a VPN, or
 # the relay next to it for the web app.

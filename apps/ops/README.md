@@ -226,7 +226,9 @@ ever signed. A stolen SSH key can then run a staging runbook here, or an old bug
 **Reaching it from a phone.** The Service only works inside the cluster. You have four
 options:
 - **No open port:** a Tailscale or Cloudflare connector dials out
-  ([without an open port](../../docs/features/ops-outbound.md)).
+  ([without an open port](../../docs/features/ops-outbound.md)). Or the ops pod dials out to our
+  own relay, with [relay-connector.yaml](kubernetes/relay-connector.yaml): the command line
+  only, for now ([through our own relay](../../docs/features/ops-outbound.md#through-our-own-relay)).
 - **A LoadBalancer.** `kubectl $ns patch service md-runbook-ops -p '{"spec":{"type":"LoadBalancer","loadBalancerSourceRanges":["203.0.113.0/24"]}}'`
   exposes it; limit the source ranges to your own addresses.
 - **A VPN** into the cluster's network.
@@ -240,6 +242,9 @@ options:
   needs the client's own address.
 - Behind a relay, a connector or SNAT, every client has the same address. So `from=` can't tell
   them apart.
+- Through our own relay's pairing mode, sshd sees a 127.x address per client. The gate logs the
+  address the relay names as `relay_client`, a claim
+  ([the gate](../gate/README.md#through-the-relay)).
 - After failed logins, sshd refuses that address for a while: from 15 seconds, up to 10
   minutes (OpenSSH's `PerSourcePenalties`). With one shared address, one client with a wrong
   key locks the others out too, until it lifts by itself.
@@ -377,6 +382,20 @@ set `repository` in the file first.
 - On a cluster with tens of thousands of RoleBindings, the list may take longer than the
   gate's 20 seconds per kubectl call. Sessions then refuse with `can't list the
   clusterrolebindings and rolebindings`.
+
+**Coming from 0.36.x:** the stock Deployment mounts the service account's token in the
+container `ops` only. Copy three things into your copy of `md-runbook-ops.yaml`, then apply it:
+- `automountServiceAccountToken: false` in the pod's spec;
+- the volume `api-token`: the token, the cluster's CA and the namespace, as Kubernetes mounts
+  them by default;
+- its mount in the container `ops`, at `/var/run/secrets/kubernetes.io/serviceaccount`.
+
+Why: Kubernetes mounts the token in every container. A second one, such as
+[relay-connector.yaml](kubernetes/relay-connector.yaml)'s, would get it too.
+- **Without the three,** nothing breaks. Add them before you add a container.
+- **All three, or none.** Without the volume, the gate has no token: sessions refuse with
+  `kubectl has no current context`.
+- The pod restarts once, as for any change to the Deployment.
 
 ### A Job per session
 

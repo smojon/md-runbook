@@ -20,7 +20,11 @@ on:
       - 'scripts/ci/ops-job-session.sh'
       - 'scripts/ci/ops-ssh-certs.sh'
       - 'scripts/ci/ops-audit-who.sh'
+<<<<<<< HEAD
       - 'scripts/ci/ops-relay-pairing.sh'
+=======
+      - 'scripts/ci/ops-relay-connector.sh'
+>>>>>>> ee53104 (Ops: token in the ops container only, relay-connector.yaml, outbound only (step 6))
       - 'scripts/ci/probe-metrics.sh'
       - '.github/workflows/ops.yml'
   workflow_dispatch:
@@ -50,6 +54,7 @@ jobs:
           shellcheck -S warning scripts/ci/ops-job-session.sh
           shellcheck -S warning scripts/ci/ops-ssh-certs.sh
           shellcheck -S warning scripts/ci/ops-audit-who.sh
+          shellcheck -S warning scripts/ci/ops-relay-connector.sh
 
       - name: Build the image
         # No attestations: kind's containerd can't use an image index that has them.
@@ -190,6 +195,9 @@ jobs:
       - name: job_audit_who (the Kubernetes audit log names who ran a block)
         # Restarts the ops pod too, and puts gate.conf and the keys back.
         run: scripts/ci/ops-audit-who.sh
+      - name: The token in the container ops only; relay-connector.yaml; outbound only
+        # Restarts the ops pod twice, and takes the patch off again.
+        run: scripts/ci/ops-relay-connector.sh
 
       - name: Outside a cluster, with a mounted kubeconfig (as next to the relay)
         run: |

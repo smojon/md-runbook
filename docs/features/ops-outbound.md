@@ -1,7 +1,7 @@
 # The ops host without an open port
 
 Nothing in the cluster listens on the internet. A connector in the cluster dials out to a
-vendor's network. Your devices dial in to that network, after the vendor's login.
+vendor's network, or to [our own relay](#through-our-own-relay). Your devices dial in there too.
 
 What it gives:
 - **No open port 22.** Scanners and password guessing can't reach sshd.
@@ -16,8 +16,8 @@ What it doesn't change:
 - What a logged-in user can do. The gate's policy still decides.
 - A stolen SSH key still logs in, from any device the vendor lets in.
 
-This page covers two vendors: Tailscale and Cloudflare. Their docs change. Check the linked
-pages before you set it up.
+This page covers two vendors, Tailscale and Cloudflare, and our own relay. The vendors' docs
+change. Check the linked pages before you set it up.
 
 ## Keep the vendor out of SSH
 
@@ -196,7 +196,139 @@ Once everyone connects through the vendor:
 - The port-forward works from computers only, not from the phone app.
 - Don't keep a public port open as a fallback: it brings back what you closed.
 
-## Without a vendor
+## Through our own relay
 
-A pairing mode for our own [relay](../../apps/relay/README.md) is on the roadmap. The ops pod and
-the clients would both dial out to it. Open an issue if you need it.
+No vendor: the ops pod dials out to one or two md-runbook relays that you run. Clients dial in
+to the same relays, and the relay pairs the two.
+- **SSH stays end to end.** The relay sees encrypted SSH traffic only.
+- **Tokens instead of a vendor's login.** A client token reaches sshd's login, nothing more.
+  The SSH key is still needed.
+- The design and the wire protocol: [relay pairing](../design/relay-pairing.md).
+
+### The relays
+
+1. Run each relay in pairing mode: [Pairing mode](../../apps/relay/README.md#pairing-mode).
+2. Make the connector's token: `printf 'mdrbc-%s\n' "$(openssl rand -hex 32)" > token`.
+3. Add its line to each relay's `RELAY_CONNECTORS_FILE`: `prod-eu mdrbc-…`, with the cluster's
+   egress ranges as the third field.
+4. Give each person a client token in `RELAY_CLIENTS_FILE`, for the names they need.
+
+- **Two relays,** on different machines: one can fail.
+- **A fixed IP address for each:** the egress rule below names addresses, not hosts.
+
+### The connector in the ops pod
+
+```sh
+ns="-n md-runbook-ops"
+kubectl $ns create secret generic md-runbook-ops-relay --from-file=token
+# In your copy: the relays (MDRB_RELAY_URLS), the name (MDRB_RELAY_NAME), the image.
+kubectl $ns patch deployment md-runbook-ops --patch-file relay-connector.yaml
+kubectl $ns logs deployment/md-runbook-ops -c relay-connect
+```
+
+The log shows `relay-up` for each relay. The patch is
+[relay-connector.yaml](../../apps/ops/kubernetes/relay-connector.yaml).
+- **A second container, `relay-connect`,** with the ops image. It dials sshd inside the pod, on
+  127.0.0.1. It listens on nothing.
+- **The gate's checks pass:** same pod, same service account. The admission policies match
+  only Jobs and execs. The Jobs take the image of the container `ops`.
+- **No service account token in `relay-connect`.** The stock `md-runbook-ops.yaml` mounts the
+  token in the container `ops` only. Coming from an older copy: [the upgrade
+  note](../../apps/ops/README.md#in-a-cluster).
+- **The connector's token is a Secret,** mounted in `relay-connect` only. Never put it in `env`: the cells
+  read every pod spec.
+- **The sessions folder is read-only in `ops`.** Blocks run as `ops`: they can't forge a client
+  address there.
+- **On an upgrade, set both images:**
+  `kubectl $ns set image deployment/md-runbook-ops ops=IMAGE relay-connect=IMAGE`.
+- **Applying `md-runbook-ops.yaml` again keeps the patch.** `kubectl apply` leaves what it didn't
+  set.
+
+To remove it:
+
+```sh
+kubectl $ns patch deployment md-runbook-ops -p '{"spec":{"template":{"spec":{"containers":[{"name":"relay-connect","$patch":"delete"},{"name":"ops","volumeMounts":[{"mountPath":"/run/md-runbook-relay","$patch":"delete"}]}],"volumes":[{"name":"relay-token","$patch":"delete"},{"name":"relay-sessions","$patch":"delete"}]}}}}'
+kubectl $ns delete secret md-runbook-ops-relay
+```
+
+### Egress
+
+[ops-egress.yaml](../../apps/ops/kubernetes/ops-egress.yaml) has a commented rule for the
+relays. Uncomment it, with their addresses, TCP 443.
+- A NetworkPolicy can't name a host
+  ([what you can't do](https://kubernetes.io/docs/concepts/services-networking/network-policies/#what-you-can-t-do-with-network-policies-at-least-not-yet)).
+  So each relay needs a fixed address.
+- The rule holds for the whole pod. The container `ops` reaches those addresses too: a small
+  way out for a compromised gate, to machines you run.
+
+### Clients
+
+The command line, through OpenSSH: `md-runbook relay-connect` is the `ProxyCommand`
+([SSH through the relay](cli.md#ssh-through-the-relay)).
+
+```sshconfig
+Host ops-prod
+  User ops
+  HostKeyAlias ops-prod
+  ProxyCommand md-runbook relay-connect --relay wss://relay1.example.net --relay wss://relay2.example.net --name prod-eu --token-file ~/.config/md-runbook/relay-token
+```
+
+- **It tries the relays in order.** Once SSH bytes flow, it retries nothing.
+- **Pin the host key.** Compare it the first time with the pod's log:
+  `kubectl -n md-runbook-ops logs deployment/md-runbook-ops -c ops | grep 'host key'`.
+- **Never set `StrictHostKeyChecking no`.** A relay in the wrong hands could pose as your host.
+- The VS Code extension's host blocks and the app don't go through the relay yet.
+
+### Client addresses through the relay
+
+sshd sees the connector, on 127.x:
+- **One address per client.** On Linux, the connector binds `127.h1.h2.h3` from a hash of the
+  client's address. So sshd's `PerSourcePenalties` count per client.
+- **`from=` in `authorized_keys` sees only 127.x.** It can't name clients here: use
+  certificates, or a key per person.
+- **The gate logs `relay_client`,** the address the relay names, next to `"via":"relay"`. It's
+  the relay's word, in the log only ([the gate](../../apps/gate/README.md#through-the-relay)).
+
+### Outbound only
+
+Once every client goes through the relays:
+1. Remove the LoadBalancer, as in [Close the inbound path](#close-the-inbound-path). The Service
+   may stay `ClusterIP`, or go.
+2. Take sshd's ingress away:
+
+   ```sh
+   kubectl -n md-runbook-ops patch networkpolicy md-runbook-ops --type=merge -p '{"spec":{"ingress":[]}}'
+   ```
+
+- **The connector still reaches sshd.** It connects inside the pod, and a pod can't block its
+  own localhost ([NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/#what-you-can-t-do-with-network-policies-at-least-not-yet)).
+- **Keep it in your copy of `md-runbook-ops.yaml`:** `ingress: []`. Applying the stock file
+  opens it again. `ops-egress.yaml` shows the policy.
+
+### If both relays are down
+
+Nothing falls back by itself: a fallback would be an open port. A cluster admin opens one way in:
+- **`kubectl port-forward`**, as in [Close the inbound path](#close-the-inbound-path). It works
+  with `ingress: []`: the kubelet connects inside the pod.
+- **Or a LoadBalancer for your addresses only,** then the same range in the ingress policy:
+
+  ```sh
+  kubectl -n md-runbook-ops patch service md-runbook-ops -p '{"spec":{"type":"LoadBalancer","loadBalancerSourceRanges":["203.0.113.0/24"],"externalTrafficPolicy":"Local"}}'
+  kubectl -n md-runbook-ops patch networkpolicy md-runbook-ops --type=merge -p '{"spec":{"ingress":[{"ports":[{"port":2222}],"from":[{"ipBlock":{"cidr":"203.0.113.0/24"}}]}]}}'
+  ```
+
+  - `externalTrafficPolicy: Local` keeps the client's address, which the ingress rule checks
+    ([source IP](https://kubernetes.io/docs/tasks/access-application-cluster/create-external-load-balancer/#preserving-the-client-source-ip)).
+  - Afterwards, remove both: [Close the inbound path](#close-the-inbound-path), then
+    `ingress: []` again.
+
+### What the relay changes
+
+From the [threat model](../design/relay-pairing.md#threat-model):
+- **A compromised relay** sees ciphertext and metadata. It can deny service, or offer a new host
+  key: a pinned key stops that.
+- **A stolen connector token** serves its name only. A second connector logs
+  `connector-duplicate`. Pin its source ranges; revoke its line.
+- **A stolen client token** reaches sshd's login, nothing more. Scope it to names.
+- **Unchanged:** SSH end to end, every gate check, `authorized_keys`, certificates and the host
+  key pin. Only the client address sshd sees changes.
