@@ -15,7 +15,7 @@ import { manifestHash, nodeShellEnv, resolveShell } from '@md-runbook/core/node'
 import { buildManifest, formatManifest, parseManifest, readSignature, signedStatus } from '@md-runbook/core/signing';
 import { lintRunbook } from '@md-runbook/core/lint';
 import { runRunbook } from '../src/cli/run';
-import { SignedPolicy, floorOf, isRevoked, scopeAccepted, signedValueProblem } from '../src/cli/signedRun';
+import { SignedPolicy, awkEqual, floorOf, isGateNumber, isRevoked, scopeAccepted, signedValueProblem } from '../src/cli/signedRun';
 import { signCommand, verifyCommand } from '../src/cli/sign';
 
 // The command line's record of the call copies it wrote: in a folder of these tests, not yours.
@@ -136,6 +136,15 @@ describe('signed runbook calls: sign, verify, run --allowed-signers', { skip: (!
     assert.equal(scopeAccepted(['web', 'db'], ['db']), true);
     assert.equal(scopeAccepted(['web'], []), false);
     assert.equal(scopeAccepted(['*'], []), true);
+    // Exactly as the gate: `*` only alone, names as awk compares them, floors it reads as a number.
+    assert.equal(scopeAccepted(['*', 'web'], []), false);
+    assert.equal(awkEqual('01', '1'), true);
+    assert.equal(awkEqual('ops/a', 'ops/a '), false);
+    assert.equal(floorOf('01 3\n', '1'), '3');
+    assert.equal(floorOf('ops/a 4\n', 'ops/a'), undefined, 'a no-break space is no field separator');
+    for (const bad of ['05', '1234567']) assert.equal(isGateNumber(bad), false, bad);
+    assert.equal(isGateNumber('0') && isGateNumber('999999'), true);
+    await assert.rejects(runAs({ floors: put('floors3', 'upgrade 05\n') }), /the floors list has a bad version for upgrade \(05, in/);
   });
 
   it('checks inputs and captured values against their signed patterns, as the gate does (review, 2026-11-28)', async () => {
@@ -164,6 +173,19 @@ describe('signed runbook calls: sign, verify, run --allowed-signers', { skip: (!
     assert.equal(signedValueProblem({}, { kind: 'input', name: 'POD' }, 'web'), '${input:POD} has no signed pattern, so a signed run takes no value for it');
     assert.equal(signedValueProblem({ POD: '[a-z]+' }, { kind: 'out', name: 'POD' }, 'web'), undefined);
     assert.match(signedValueProblem({ POD: '[a-z]+' }, { kind: 'out', name: 'POD' }, 'web\nx') ?? '', /doesn't match/);
+
+    // A value only a check uses (expect=) stays out of the code's environment: no pattern checks it.
+    const checked = put('repo/checked.md', '# Check\n\n```bash expect="${input:WANT}"\necho "hello [${WANT-unset}]"\n```\n');
+    assert.equal(await signCommand([checked, '--key', key], out), 0, lines.join('\n'));
+    lines.length = 0;
+    const c = await runWith(checked, { WANT: 'hello' });
+    assert.ok(c.ok, lines.join('\n'));
+    assert.match(c.steps[0]!.output, /hello \[unset\]/);
+    // A check can't name a variable that changes how the shell runs, either.
+    const reserved = put('repo/reserved.md', '# R\n\n```bash expect="${input:BASH_ENV}"\necho hi\n```\n');
+    lines.length = 0;
+    assert.equal(await signCommand([reserved, '--key', key], out), 1);
+    assert.match(lines.join('\n'), /\$\{input:BASH_ENV\} in its options: BASH_ENV can't be a parameter of a signed runbook/);
   });
 
   it('refuses a front matter changed after signing: env:, cwd: and shell: change how every cell runs (security review, 2026-11-16)', async () => {

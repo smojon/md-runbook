@@ -83,7 +83,7 @@ Options:
   --name NAME          The runbook must be signed as NAME (only the runbook named here)
   --revoked FILE       Refuse a manifest whose sha256 is in FILE (one per line)
   --floors FILE        Refuse versions below NAME LOWEST lines in FILE
-  --scope SCOPE        Run only runbooks signed for SCOPE (repeatable; * = any, also none)
+  --scope SCOPE        Run only runbooks signed for SCOPE (repeatable; * alone = any, also none)
   --fresh-copy         A runbook call that failed before starts a new copy, instead of
                        continuing the one it ran (keeping the steps done there)
   --session            Run all blocks of a shell in one process (like session mode)
@@ -260,7 +260,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs | 'help' | 'versi
       case '--name': (o.signedPolicy ??= {}).name = value(a); break;
       case '--revoked': (o.signedPolicy ??= {}).revoked = value(a); break;
       case '--floors': (o.signedPolicy ??= {}).floors = value(a); break;
-      case '--scope': ((o.signedPolicy ??= {}).scopes ??= []).push(...value(a).split(/[\s,]+/).filter(Boolean)); break;
+      case '--scope': ((o.signedPolicy ??= {}).scopes ??= []).push(...value(a).split(/[ \t,]+/).filter(Boolean)); break;
       case '--report-to-allowed': reportAllowed.push(value(a)); break;
       case '--key': key = value(a); break;
       default:

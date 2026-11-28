@@ -887,20 +887,30 @@ export async function runRunbook(o: CliOptions, io: CliIO): Promise<RunSummary> 
         notRun(e instanceof Error ? e.message : String(e), 'error');
         continue;
       }
-      // The values the code gets go to the gate in a signed run (the checks' stay here).
-      const codeNames = signedPatterns ? new Set(findRefs(loc.source).map((r) => `${r.kind}:${r.name}`)) : undefined;
+      // Only the code's values (and a kube-context= parameter) go into the process environment; a
+      // value only a check uses (expect="${input:NAME}") stays here. Before, every value went in:
+      // in a signed run, one no pattern checked (review, 2026-11-28). The code's values go to the
+      // gate in a signed run, so they are checked against their patterns.
+      const wantedContext = wantedKubeContext(opts, fm);
+      const contextName = kubeContextParam(wantedContext);
+      const codeNames = new Set(findRefs(loc.source).map((r) => `${r.kind}:${r.name}`));
+      if (contextName !== undefined) codeNames.add(`param:${contextName}`);
+      /** Every value the block uses, the checks' too. */
+      const values: Record<string, string> = {};
       for (const ref of refs) {
         const v = lookup(ref);
         if ('missing' in v) {
           missing = v.missing;
           break;
         }
-        const unsigned = codeNames?.has(`${ref.kind}:${ref.name}`) ? signedProblem(ref, v.value) : undefined;
+        const inCode = codeNames.has(`${ref.kind}:${ref.name}`);
+        const unsigned = inCode ? signedProblem(ref, v.value) : undefined;
         if (unsigned) {
           missing = redact(unsigned);
           break;
         }
-        env[ref.name] = v.value;
+        values[ref.name] = v.value;
+        if (inCode) env[ref.name] = v.value;
         if (v.secret) {
           addSecret(v.value);
           secretNames.add(ref.name);
@@ -913,10 +923,9 @@ export async function runRunbook(o: CliOptions, io: CliIO): Promise<RunSummary> 
       let checks = opts.checks;
       // kube-context: ${param:NAME}: the parameter's value, recorded with the run (it isn't in the file).
       let kubeContext: string | undefined;
-      const wantedContext = wantedKubeContext(opts, fm);
       try {
-        if (checks) checks = resolveChecks(checks, env, (n) => secretNames.has(n));
-        kubeContext = resolveKubeContext(wantedContext, (n) => env[n]);
+        if (checks) checks = resolveChecks(checks, values, (n) => secretNames.has(n));
+        kubeContext = resolveKubeContext(wantedContext, (n) => values[n]);
       } catch (e) {
         notRun(e instanceof Error ? e.message : String(e), 'error');
         continue;

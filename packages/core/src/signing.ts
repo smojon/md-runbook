@@ -20,7 +20,7 @@
  */
 
 import { callRefs, isCallLanguage, parseCall } from './call';
-import { gateKubeContext, parseCellOptions } from './cellOptions';
+import { cellRefs, gateKubeContext, parseCellOptions } from './cellOptions';
 import { FenceOpen, isFenceClose, langOf, matchFenceOpen } from './fence';
 import { kubeContextParam } from './kubeContext';
 import { isCodeMeta } from './model';
@@ -550,6 +550,14 @@ export function buildManifest(text: string, meta: ManifestMeta, opts: { version?
     const opts = parseCellOptions(c.info);
     for (const e of opts.errors) errors.push(`${where}: invalid option ${e}`);
     for (const p of hiddenCharacterProblems(c.info, c.value)) errors.push(`${where}: ${p.message}`);
+    // The checks' placeholders (expect="${input:NAME}") and kube-context=: no name that changes how
+    // the shell runs either, though their values stay in the client (review, 2026-11-28).
+    try {
+      for (const ref of cellRefs('', c.info))
+        if (isReservedVar(ref.name)) errors.push(`${where}: \${${ref.kind}:${ref.name}} in its options: ${ref.name} can't be a parameter of a signed runbook`);
+    } catch {
+      // reported with the options
+    }
     // The gate checks a block's own kube-context= only (it never reads the front matter): a
     // runbook's kube-context: would guard the block in clients and not on the server.
     if (runbookContext !== undefined && opts.kubeContext === undefined && !opts.errors.some((e) => e.startsWith('kube-context'))) {

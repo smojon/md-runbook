@@ -317,7 +317,7 @@ What a server's `gate.conf` adds is checked only when you ask for it, with the s
 | `--signers N` | fewer than N distinct trusted signers | `signers` |
 | `--revoked FILE` | a manifest whose sha256 is in `FILE` | `revoked` |
 | `--floors FILE` | a version below the `NAME LOWEST` line for its name | `floors` |
-| `--scope SCOPE` | a runbook signed for none of these scopes (repeatable; `*`: any) | `scopes` |
+| `--scope SCOPE` | a runbook signed for none of these scopes (repeatable; `*` alone: any) | `scopes` |
 | `--name NAME` | a runbook signed under another name | none |
 
 - They hold for the runbooks its calls run too. `--name` holds only for the runbook you name.

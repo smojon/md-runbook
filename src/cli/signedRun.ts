@@ -90,29 +90,51 @@ export interface SignedPolicy {
  * revoked): one hash per line, blanks, CR, upper case and a `sha256:` prefix tolerated.
  */
 export function isRevoked(list: string, hash: string): boolean {
-  return list.split('\n').some((l) => l.replace(/[\r \t]/g, '').toLowerCase().replace(/^sha256:/, '') === hash);
+  // A-Z only, as the gate's ASCII lower-casing (textutil.ASCIILower).
+  return list.split('\n').some((l) => l.replace(/[\r \t]/g, '').replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(/^sha256:/, '') === hash);
 }
+
+/** Fields split on space, tab and newline only, as the gate's textutil.Fields. */
+const fields = (s: string): string[] => s.split(/[ \t\n]+/).filter((f) => f !== '');
+
+/** A number as awk reads a numeric string (textutil.awkNumber): blanks, sign, digits, fraction, exponent. */
+function awkNumber(s: string): number | undefined {
+  const t = s.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
+  if (!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(t)) return undefined;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/** Two names compared as the gate compares them (textutil.AwkEqual): as numbers when both read as one. */
+export function awkEqual(a: string, b: string): boolean {
+  const x = awkNumber(a);
+  const y = awkNumber(b);
+  return x !== undefined && y !== undefined ? x === y : a === b;
+}
+
+/** A version the gate reads (textutil.IsNum): 1 to 6 digits, no leading zero (but 0). */
+export const isGateNumber = (s: string): boolean => /^(?:0|[1-9][0-9]{0,5})$/.test(s);
 
 /**
  * The lowest version of `name` in a floors list, as md-runbook-gate reads it (requests.go
- * floorOf): `NAME LOWEST` per line, `#` starts a comment, the first such line counts. undefined
- * for none; a string that isn't digits never matches (as on the gate).
+ * floorOf): `NAME LOWEST` per line, `#` starts a comment, the first line whose second field is
+ * digits counts. undefined for none.
  */
 export function floorOf(list: string, name: string): string | undefined {
   for (const raw of list.replace(/\r/g, '').split('\n')) {
-    const f = raw.replace(/#.*$/, '').trim().split(/[ \t]+/);
-    if (f.length >= 2 && f[0] === name && /^[0-9]*$/.test(f[1]!)) return f[1];
+    const f = fields(raw.replace(/#.*$/, ''));
+    if (f.length >= 2 && awkEqual(f[0]!, name) && /^[0-9]*$/.test(f[1]!)) return f[1];
   }
   return undefined;
 }
 
 /**
- * Whether a server accepting `accepted` (`*`: any) runs a manifest with these scopes, as
- * md-runbook-gate decides (requests.go): one shared scope; a manifest without scopes only where
- * any is accepted.
+ * Whether a server accepting `accepted` runs a manifest with these scopes, as md-runbook-gate
+ * decides (requests.go hasScope): any, only when the list is exactly `*`; else one shared scope.
+ * A manifest without scopes runs only where any is accepted.
  */
 export function scopeAccepted(accepted: readonly string[], scopes: readonly string[]): boolean {
-  if (accepted.includes('*')) return true;
+  if (accepted.length === 1 && accepted[0] === '*') return true;
   return scopes.some((s) => accepted.includes(s));
 }
 
@@ -137,7 +159,9 @@ function policyProblems(p: SignedPolicy, m: { name: string; version: number; sco
   if (p.floors !== undefined) {
     const list = read(p.floors, 'floors');
     const floor = list === undefined ? undefined : floorOf(list, m.name);
-    if (floor !== undefined && floor !== '' && m.version < Number(floor)) out.push(`${which} is older than the lowest version allowed (${floor}, in ${p.floors})`);
+    // A floor the gate can't read as a number refuses, rather than fail open.
+    if (floor !== undefined && !isGateNumber(floor)) out.push(`the floors list has a bad version for ${m.name} (${floor}, in ${p.floors})`);
+    else if (floor !== undefined && m.version < Number(floor)) out.push(`${which} is older than the lowest version allowed (${floor}, in ${p.floors})`);
   }
   if (p.scopes !== undefined && !scopeAccepted(p.scopes, m.scopes))
     out.push(`${m.name} is for ${m.scopes.length ? m.scopes.join(' ') : 'no scope'}; this run accepts ${p.scopes.join(' ')} (--scope)`);
