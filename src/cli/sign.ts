@@ -206,7 +206,13 @@ export async function signCommand(argv: readonly string[], out: Out = stdout, ss
     }
     // A key whose public half couldn't be read: an old signature was taken as its own. The new
     // signature names the key: plan again with it, and sign again only when that changes the plan.
-    const madeBy = pub === undefined && plan.unsure && attempt === 0 ? sshsigPublicKey(signature) : undefined;
+    const recheck = pub === undefined && plan.unsure && attempt === 0;
+    const madeBy = recheck ? sshsigPublicKey(signature) : undefined;
+    if (recheck && madeBy === undefined) {
+      // Defensive: a signature that doesn't name its key. Nothing is written on a guess.
+      out("✗ not signed: can't tell which key made the old signature (the key's public half can't be read): put its .pub file next to it");
+      return 1;
+    }
     if (madeBy !== undefined) {
       const again = await signPlan(a, text, trustOf(a, madeBy, sshKeygen));
       if (JSON.stringify(again.meta) !== JSON.stringify(plan.meta) || again.refuse) {
@@ -340,8 +346,18 @@ async function signPlan(a: SignArgs, text: string, trust: Trust): Promise<SignPl
   const fromOut = outVersion !== undefined && source === outRef;
   const from = previous === 0 ? '' : fromOut ? ` (previous: ${previous} in ${a.out})` : ` (previous: ${previous})`;
   // Not silently as a new runbook (another name, version 1, no scopes): a workflow that signs on
-  // merge stops here instead.
-  const refuse = found && !source && a.name === undefined ? '✗ not signed: give --name to sign it as new' : undefined;
+  // merge stops here instead. With --out and no signed copy of it there, a file without a block
+  // too: else runbooks/deploy.md and runbooks/deploy.runbook.md would both sign as a new
+  // `deploy` version 1 under their own copy (review of the signing fixes, 2026-11-28).
+  const newCopy = !outRef && a.out !== undefined && path.resolve(a.out) !== path.resolve(a.file);
+  const refuse =
+    a.name !== undefined || source
+      ? undefined
+      : found
+        ? '✗ not signed: give --name to sign it as new'
+        : newCopy
+          ? `✗ not signed: ${a.out} has no signed copy of this runbook yet: give --name (and --scope, --pattern) to sign it as new`
+          : undefined;
   return { meta, notes, ...(refuse ? { refuse } : {}), ...(source ? { source } : {}), from, unsure };
 }
 

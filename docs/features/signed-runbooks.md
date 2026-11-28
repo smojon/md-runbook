@@ -92,8 +92,8 @@ Sign in VS Code or on the command line for that check.
     says so: `version 3 (previous: 2 in signed/deploy.md)`.
   - A copy for another name doesn't count: the version then starts at 1, unless the source's own
     signature counts.
-  - With no copy there yet, the source's own signature isn't used: give `--name`, `--scope` and
-    `--pattern`.
+  - With no copy there yet, it doesn't sign without `--name`, whether the source has a signature
+    block or not. Give `--name`, `--scope` and `--pattern`.
   - A `--version` that isn't above the copy's is signed as asked, with a note. Servers and team
     libraries that saw the copy's version refuse a lower or equal one.
 - `verify` prints what the signature covers, the manifest's sha256, and any block changed since
@@ -149,6 +149,8 @@ jobs:
           ref: signed-runbooks
           path: signed
           persist-credentials: false
+      # A pinned release, never md-runbook from the merged repository: a pull request could change it.
+      - run: npm install -g --ignore-scripts md-runbook@0.37.0
       - run: |
           key="$RUNNER_TEMP/runbook-signing-key"
           trap 'rm -f "$key"' EXIT
@@ -164,7 +166,12 @@ jobs:
   block in the pull request's file.
   - A pull request that edits or pastes a signature block can't choose them.
   - Protect the `signed-runbooks` branch so only this workflow writes it.
-- A new runbook has no copy yet: its first signing needs `--name`, `--scope` and `--pattern`.
+- A new runbook has no copy yet. The loop refuses it until someone signs it once with
+  `--name`, `--scope` and `--pattern`. Then a second file can't publish under a name that exists.
+  - Signing doesn't look at other copies, so check a new runbook's `--name` before that first
+    signing.
+- Install md-runbook from a pinned release, as above, or from a release asset with its
+  `SHA256SUMS`. A pull request can change the copy in the repository.
 - With `persist-credentials: false`, a step that pushes a commit needs its own token.
 - Don't pass `--allowed-signers` a file from the repository: a pull request can change it.
 
@@ -260,8 +267,8 @@ GitHub's rendered view doesn't show some blocks as code that runs, so a reviewer
 request there could miss them. Signing refuses them:
 
 - a code block inside the front matter (GitHub shows the front matter as a table);
-- a front matter that ends with `...`, or a `---` line with more than spaces and tabs after
-  it. GitHub ends a front matter only at `---`, and shows it as text otherwise;
+- a front matter that ends with `...`, or a delimiter line that is not exactly `---` (blanks
+  after it too). GitHub ends a front matter only at `---`, and shows it as text otherwise;
 - a bash block inside an HTML comment;
 - a bash block inside another HTML block, such as `<script>`, `<pre>`, or a `<div>` with no
   blank line after it;
@@ -272,6 +279,8 @@ request there could miss them. Signing refuses them:
   or U+200B. Write them as escapes (`$'\u202e'`).
   - Emoji keep working. A joiner between two emoji (👩‍💻) and a presentation selector after one
     (⚠️) are allowed.
+  - Flags made of tag characters (such as England's) and keycaps such as 1️⃣ are refused in code.
+    The latter has a selector after a digit, not after an emoji.
 
 Lint also warns about a code block in the front matter, and about hidden characters.
 

@@ -162,6 +162,21 @@ describe('cli: sign and verify', () => {
     const sig = readSignature(fs.readFileSync(published, 'utf8'))!.signature;
     assert.equal(sshsigPublicKey(sig), await keyPublicKey(key));
     assert.equal(sshsigPublicKey('bm90IGEgc2lnbmF0dXJl'), undefined);
+    // A new runbook without a block, into --out with no copy yet: --name is needed too, else
+    // deploy.md and deploy.runbook.md would both sign as a new `deploy` version 1.
+    const fresh = file('deploy.runbook.md', body);
+    const freshCopy = path.join(dir, 'new', 'deploy.runbook.md');
+    lines.length = 0;
+    assert.equal(await signCommand([fresh, '--key', key, '--out', freshCopy], out), 1, lines.join('\n'));
+    assert.match(lines.at(-1)!, /✗ not signed: .*deploy\.runbook\.md has no signed copy of this runbook yet: give --name \(and --scope, --pattern\) to sign it as new/);
+    assert.equal(fs.existsSync(freshCopy), false);
+    fs.mkdirSync(path.dirname(freshCopy), { recursive: true });
+    lines.length = 0;
+    assert.equal(await signCommand([fresh, '--key', key, '--out', freshCopy, '--name', 'ops/deploy', '--pattern', 'POD=[a-z]+'], out), 0, lines.join('\n'));
+    // From then on the copy is the reference: no --name needed.
+    lines.length = 0;
+    assert.equal(await signCommand([fresh, '--key', key, '--out', freshCopy], out), 0, lines.join('\n'));
+    assert.deepEqual(meta(freshCopy), ['ops/deploy', 2, [], { POD: '[a-z]+' }]);
   });
 
   it('signing an unsigned source into a signed copy (--out) counts on from the copy, when it is the same runbook', async () => {

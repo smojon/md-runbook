@@ -12,8 +12,8 @@
   - by the key signing now, or by a trusted signer (`--allowed-signers FILE`; in VS Code
     `mdRunbook.signing.allowedSigners`);
   - for the name given with `--name`;
-  - with `--out`, the signed copy there is the reference: the file's block can't be older, and
-    without a copy it isn't used;
+  - with `--out`, the signed copy there is the reference: the file's block can't be older. Without
+    a copy there, it signs only with `--name`, with or without a block;
   - a damaged block counts as one that doesn't verify.
 - Otherwise nothing is kept: the command line signs only with `--name` given.
 - Without `--name` or `--out`, a pasted block can't be told apart. The output says so, and VS
@@ -25,9 +25,9 @@
   `--pattern` again.
 - **Co-signing didn't check the signature it co-signs.** Before, a pull request could loosen a
   pattern in the manifest, and a reviewer co-signed the edit. Now:
-  - `sign --cosign` needs `--allowed-signers FILE`, and **Co-sign Runbook** needs
-    `mdRunbook.signing.allowedSigners`;
-  - only a signature by one of those signers is co-signed;
+  - `sign --cosign` co-signs only a signature by `--key` or by a signer of `--allowed-signers
+    FILE`. A reviewer's own key rarely made it, so in practice it needs `--allowed-signers`;
+  - **Co-sign Runbook** needs `mdRunbook.signing.allowedSigners`, and a signature by one of them;
   - both show the scopes and patterns being co-signed.
 - **Upgrade:** reviewers add `--allowed-signers` with the team's signers.
 - **`md-runbook run --allowed-signers` checked only parameters.** Before:
@@ -44,8 +44,8 @@
 - Now:
   - such a fence is no cell: it never runs;
   - signing refuses it, and lint warns about it;
-  - signing also refuses a front matter closed by `...`, or a `---` line with more than blanks:
-    GitHub reads those differently.
+  - signing also refuses a front matter closed by `...`, or a delimiter line that isn't exactly
+    `---`: GitHub may read those differently.
 - **Upgrade:** a runbook signed with such a block no longer verifies: move the block below the
   front matter and sign it again.
 - **Hidden characters could be signed.** Before:

@@ -440,20 +440,21 @@ function htmlBlockEnd(line: string, paragraph: boolean): ((l: string) => boolean
  * reads `---` on the first line up to the next `---` or `...` (blanks as JavaScript trims them:
  * a no-break space too). GitHub shows a front matter closed by `---` as a table; one closed by
  * `...` it doesn't read as front matter, so its YAML shows as text (review, 2026-11-28). So:
- * a delimiter must be `---` and blanks or tabs, and a runnable fence anywhere up to either end is
- * a problem (the parser makes no cell before md-runbook's end; GitHub shows none as code before
- * its own). `end`: the last line of either front matter (0-based), -1 without one.
+ * a delimiter must be exactly `---` (how GitHub treats blanks after it isn't documented), and a
+ * runnable fence anywhere up to either end is a problem (the parser makes no cell before
+ * md-runbook's end; GitHub shows none as code before its own, taken as the first `---` line with
+ * at most blanks after it). `end`: the last line of either front matter (0-based), -1 without one.
  */
 export function frontMatterProblems(text: string): { end: number; problems: { line: number; message: string }[] } {
   const lines = text.replace(/^﻿/, '').split(LINE_RE);
   const problems: { line: number; message: string }[] = [];
   if (lines[0]?.trimEnd() !== '---') return { end: -1, problems };
-  const plain = (l: string): boolean => /^---[ \t]*$/.test(l);
   const md = frontMatterCloseLine(lines);
-  if (!plain(lines[0])) problems.push({ line: 0, message: "the front matter's first line has more than --- and blanks: GitHub may not read it as front matter; write --- alone" });
-  if (md >= 0 && !plain(lines[md]!))
-    problems.push({ line: md, message: `the front matter ends with "${shownText(lines[md]!.trim())}": GitHub ends it only at a line ---, so it shows the front matter as text; write --- instead` });
-  const gh = plain(lines[0]) ? lines.findIndex((l, i) => i > 0 && plain(l)) : -1;
+  if (lines[0] !== '---') problems.push({ line: 0, message: `the front matter's first line is "${shownText(lines[0])}", not --- alone: GitHub may read it otherwise; write --- alone` });
+  if (md >= 0 && lines[md] !== '---')
+    problems.push({ line: md, message: `the front matter ends with "${shownText(lines[md]!)}": GitHub ends it only at a line ---, or may read it otherwise; write --- alone` });
+  const loose = (l: string): boolean => /^---[ \t]*$/.test(l);
+  const gh = loose(lines[0]) ? lines.findIndex((l, i) => i > 0 && loose(l)) : -1;
   const end = Math.max(md, gh);
   for (let i = 1; i < end; i++) {
     const f = matchFenceOpen(lines[i]!);

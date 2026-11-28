@@ -195,10 +195,14 @@ describe('signing: the manifest', () => {
     assert.ok(lintRunbook(dots).some((p) => p.line === 2 && /ends with "\.\.\."/.test(p.message)));
     // Delimiters with other blanks than spaces and tabs (a no-break space, U+FEFF, U+2028).
     for (const odd of [' ', '﻿', ' ']) {
-      assert.match(errorsOf(`---${odd}\ntitle: x\n---\n` + fence('bash', 'echo ok')).join('\n'), /line 1: the front matter's first line has more than ---/, JSON.stringify(odd));
+      assert.match(errorsOf(`---${odd}\ntitle: x\n---\n` + fence('bash', 'echo ok')).join('\n'), /line 1: the front matter's first line is ".*", not --- alone/, JSON.stringify(odd));
       assert.match(errorsOf(`---\ntitle: x\n---${odd}\n` + fence('bash', 'echo ok')).join('\n'), /line 3: the front matter ends with/, JSON.stringify(odd));
     }
-    assert.deepEqual(errorsOf('---  \ntitle: x\n---\t\n' + fence('bash', 'echo ok')), []);
+    // Blanks after --- too: GitHub's rule for them isn't documented (review, 2026-11-28).
+    const blanks = errorsOf('---  \ntitle: x\n---\t\n' + fence('bash', 'echo ok')).join('\n');
+    assert.match(blanks, /line 1: the front matter's first line is "--- {2}", not --- alone/);
+    assert.match(blanks, /line 3: the front matter ends with "---\\u\{9\}"/);
+    assert.deepEqual(errorsOf('---\ntitle: x\n---\n' + fence('bash', 'echo ok')), []);
     // A YAML block without a runnable language is fine; so is a fence after the front matter, and an unclosed front matter.
     assert.deepEqual(errorsOf('---\nnotes: |\n  ```yaml\n  a: 1\n  ```\n---\n' + fence('bash', 'echo ok')), []);
     assert.deepEqual(errorsOf('---\ntitle: x\n---\n' + fence('bash', 'echo ok')), []);

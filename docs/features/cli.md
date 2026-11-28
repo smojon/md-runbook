@@ -221,6 +221,11 @@ Step 3/7 · 54% · 1 min left [################..............]
 ## Signing runbooks
 
 `md-runbook sign file.md --key KEY` signs a runbook for servers that run md-runbook-gate.
+
+Signing again in place can't tell a pasted older block of the same name from the real one. So
+a signing workflow always signs with `--out` into the published copies
+([recipe](signed-runbooks.md#from-a-repository)).
+
 `md-runbook verify file.md [--allowed-signers FILE]` shows what a signature covers and which
 blocks changed since; see [Signed runbooks](signed-runbooks.md).
 
