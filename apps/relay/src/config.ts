@@ -113,8 +113,6 @@ function shown(field: string, column: number): string {
 /** Why a token can't be used, or undefined. Never says the token itself. */
 function tokenProblem(t: string): string | undefined {
   if (t.length < 24) return 'must be at least 24 characters (e.g. `openssl rand -hex 32`)';
-  // In the files a line starting with # is a comment: such a token would vanish without a word.
-  if (t.startsWith('#')) return 'must not start with # (in the files, that line is a comment)';
   // A browser sends the token as a WebSocket subprotocol (`token.<token>`), which allows only
   // RFC 7230 token characters: `new WebSocket` throws on base64's `/` and `=`, so refuse them here.
   if (!TOKEN_CHARS.test(t))
@@ -151,6 +149,8 @@ function readConnectors(path: string): ConnectorEntry[] {
     if (!NAME.test(name)) throw new Error(`${at}: ${shown(name, 1)} is not a name (a-z, 0-9 and -, up to 63, not starting with -)`);
     const problem = tokenProblem(token);
     if (problem) throw new Error(`${at}: the token ${problem}`);
+    // A line starting with # is a comment here: such a token would vanish without a word.
+    if (token.startsWith('#')) throw new Error(`${at}: the token must not start with # (in these files # starts a comment)`);
     if (!token.startsWith(CONNECTOR_PREFIX)) throw new Error(`${at}: a connector token must start with ${CONNECTOR_PREFIX}`);
     const sources = list(ranges).map((r) => {
       const range = parseRange(r);
@@ -168,6 +168,8 @@ function readClients(path: string): ClientEntry[] {
     const [token, names] = fields as [string, string];
     const problem = tokenProblem(token);
     if (problem) throw new Error(`${at}: the token ${problem}`);
+    // A line starting with # is a comment here: such a token would vanish without a word.
+    if (token.startsWith('#')) throw new Error(`${at}: the token must not start with # (in these files # starts a comment)`);
     if (token.startsWith(CONNECTOR_PREFIX)) throw new Error(`${at}: a client token must not start with ${CONNECTOR_PREFIX} (that is a connector's)`);
     const all = list(names);
     if (!(all.length === 1 && all[0] === '*')) {

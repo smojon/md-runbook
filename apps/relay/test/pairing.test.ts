@@ -783,9 +783,33 @@ describe('relay pairing', () => {
     for (const h of ['a,', ',a', 'a,,b', 'a, a', '', 'a b', 'a/b', 'a;b']) assert.equal(parseProtocols(h), undefined, h);
   });
 
-  it('hands a session to the next connector when the oldest is silent, and drops a dead one', async () => {
+  it('a slow but live oldest connector keeps its session: the second gets nothing (review)', async () => {
     const logs: LogEvent[] = [];
-    const { relay, url } = await startRelay({ acceptTimeoutMs: 400 }, logs);
+    // Probe at 300 ms, judged at 600 ms; the oldest answers pings and accepts at 600 ms.
+    const { relay, url } = await startRelay({ acceptTimeoutMs: 1000 }, logs);
+    try {
+      const honest = asFake(await connector(url, 'prod', CONN, { mode: 'manual', from: '192.0.2.1' }));
+      const second = asFake(await connector(url, 'prod', CONN_B, { mode: 'manual', from: '192.0.2.2' }));
+      const pendingClient = held(url, 'prod');
+      const s = await honest.session();
+      await sleep(600);
+      const d = await acceptData(url, s.id, CONN);
+      assert.ok(isWs(d), String(d));
+      assert.ok(isWs(await pendingClient));
+      await sleep(100);
+      assert.equal(second.queued(), 0, 'nothing went to the second');
+      assert.ok(!logs.some((l) => l.event === 'handover'));
+      assert.equal(relay.connectors(), 2);
+      honest.ws.close();
+      second.ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('a silent oldest connector is dropped after its probe, and the second serves the client', async () => {
+    const logs: LogEvent[] = [];
+    const { relay, url } = await startRelay({ acceptTimeoutMs: 1000 }, logs);
     try {
       // The oldest is dead (no pongs, no answers); the second works.
       const dead = asFake(await connector(url, 'prod', CONN, { mode: 'manual', autoPong: false, from: '192.0.2.1' }));
@@ -793,38 +817,67 @@ describe('relay pairing', () => {
       const t0 = Date.now();
       const c = await client(url, 'prod');
       assert.ok(isWs(c), String(c));
-      assert.ok(Date.now() - t0 >= 150, 'after half the accept timeout');
+      assert.ok(Date.now() - t0 >= 550, 'only after the probe failed');
       assert.equal((await nextMessage(c)).toString(), 'SSH-2.0-fake\r\n');
       const moved = logs.find((l) => l.event === 'handover')!;
       assert.deepEqual([moved.from, moved.to], ['192.0.2.1', '192.0.2.2']);
-      // The dead one didn't answer the probe: dropped, so the next client goes straight on.
       assert.equal(await dead.closed, 1006);
       assert.ok(logs.some((l) => l.event === 'connector-down' && l.connector === '192.0.2.1' && l.why === 'no pong'));
-      // Its late accept: the session is the other token's now.
-      assert.equal(await acceptData(url, (await dead.session()).id, CONN), 404);
+      // The next client goes straight to the live one.
       const t1 = Date.now();
       const next = await client(url, 'prod');
       assert.ok(isWs(next));
-      assert.ok(Date.now() - t1 < 150, 'no wait for a dead connector');
+      assert.ok(Date.now() - t1 < 300, 'no wait for a dead connector');
       c.close();
       next.close();
       live.ws.close();
     } finally {
       await relay.close();
     }
-    // A slow but live oldest one stays (it answers the probe), though the session moves.
-    const slow = await startRelay({ acceptTimeoutMs: 400 }, logs);
+  });
+
+  it('a connector that closes hands its waiting sessions to the next one', async () => {
+    const { relay, url } = await startRelay();
     try {
-      const first = asFake(await connector(slow.url, 'prod', CONN, { mode: 'manual' }));
-      asFake(await connector(slow.url, 'prod', CONN_B, { mode: 'accept', sshd: sshdPort }));
-      const c = await client(slow.url, 'prod');
-      assert.ok(isWs(c));
-      await sleep(300);
-      assert.equal(first.ws.readyState, WebSocket.OPEN);
-      assert.equal(slow.relay.connectors(), 2);
-      c.close();
+      const first = asFake(await connector(url, 'prod', CONN, { mode: 'manual' }));
+      const second = asFake(await connector(url, 'prod', CONN_B, { mode: 'manual' }));
+      const pendingClient = held(url, 'prod');
+      await first.session();
+      first.ws.close();
+      const s = await second.session();
+      assert.ok(isWs(await acceptData(url, s.id, CONN_B)));
+      assert.ok(isWs(await pendingClient));
+      second.ws.close();
     } finally {
-      await slow.relay.close();
+      await relay.close();
+    }
+  });
+
+  it('ends a session whose reader takes nothing, whatever pongs it sends (review)', async () => {
+    const logs: LogEvent[] = [];
+    const { relay, url } = await startRelay({ pingIntervalMs: 100 }, logs);
+    try {
+      const conn = asFake(await connector(url, 'prod', CONN, { mode: 'manual' }));
+      const pendingClient = held(url, 'prod');
+      const s = await conn.session();
+      const d = await acceptData(url, s.id, CONN);
+      assert.ok(isWs(d));
+      const c = await pendingClient;
+      assert.ok(isWs(c));
+      // Never reads, but sends pongs unasked (RFC 6455 section 5.5.3).
+      c.pause();
+      const pongs = setInterval(() => c.readyState === WebSocket.OPEN && c.pong(), 30);
+      const dClosed = closed(d);
+      for (let i = 0; i < 32; i++) d.send(Buffer.alloc(256 << 10, 1));
+      const t0 = Date.now();
+      assert.equal(await dClosed, 1011);
+      clearInterval(pongs);
+      assert.ok(Date.now() - t0 < 2000);
+      assert.ok(logs.some((l) => l.event === 'close' && l.why === 'slow reader'), JSON.stringify(logs.filter((l) => l.event === 'close')));
+      assert.equal(relay.open(), 0);
+      conn.ws.close();
+    } finally {
+      await relay.close();
     }
   });
 
@@ -946,8 +999,9 @@ describe('pairing settings', () => {
     }
   });
 
-  it('refuses a token starting with #, which a file would take for a comment (review)', () => {
-    assert.throws(() => loadConfig({ RELAY_TOKEN: `#${V1}`, RELAY_TARGETS: 'a:22' }), /must not start with #/);
+  it('refuses a token starting with # in the files, where # starts a comment (review)', () => {
+    // Not in the variables: there # never made a comment, and such a token worked before.
+    assert.ok(loadConfig({ RELAY_TOKEN: `#${V1}`, RELAY_TARGETS: 'a:22' }));
     assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('h1', `prod mdrbc-x\nedge #${CONN}\n`), RELAY_TOKEN: V1 }), /line 1: the token must be at least 24/);
     assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('h2', `edge #${CONN}\n`), RELAY_TOKEN: V1 }), /line 1: the token must not start with #/);
   });

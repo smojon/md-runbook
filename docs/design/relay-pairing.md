@@ -99,7 +99,9 @@ The new endpoints accept a request with no Origin, with the relay's own, or with
 
 - The relay pings every socket each `RELAY_PING_SECONDS`: client, control and data. A missed
   pong cuts that socket.
-- A socket paused for backpressure isn't judged: its pongs wait unread. After the pause it gets
+- A reader that takes nothing for two ping intervals, with 1 MiB waiting, ends the session:
+  `slow reader`. Pongs don't save it: a peer may send them unasked (RFC 6455 section 5.5.3).
+- A socket paused for backpressure isn't judged on pongs: they wait unread. After the pause it gets
   a full interval.
 - The connector pings every 30 s. It reconnects after silence of 2 × `ping` + 10 s.
 - Close codes, RFC 6455 section 7.4.1: 1000 normal, 1001 going away, 1008 policy, 1009 too big,
@@ -117,8 +119,9 @@ The new endpoints accept a request with no Origin, with the relay's own, or with
 
 - Up to `RELAY_MAX_CONNECTORS_PER_NAME` connectors per name, 2 by default, for rollouts.
 - New sessions go to the oldest live connector. A second one logs `connector-duplicate`.
-- A connector silent on a session for 5 s gets a ping. No pong within 5 s more drops it.
-- The session then goes to the next live connector, if any, and the relay logs `handover`.
+- A connector silent on a session for 3 s gets a ping. No pong within 3 s more drops it.
+- A connector that answers keeps its sessions until the 10 s timeout, slow or not.
+- A dropped or closed connector's waiting sessions go to the next live one: `handover`.
 - Two ops pods behind one name don't work: a stop request must reach the pod that runs the cell.
   Two pods need two names.
 - Two relays: the connector gets `MDRB_RELAY_URLS=wss://r1,wss://r2`. It runs one control loop
@@ -139,7 +142,7 @@ Three kinds of token:
 
 - A token of another kind gets 401 and counts as a failed check.
 - A connector token starts with `mdrbc-`; no other token may. The relay checks both at start.
-- No token starts with `#`: in the files, such a line is a comment.
+- No token in the two files starts with `#`: there, `#` starts a comment.
 - A token in two places stops the relay at start. Only the v1 variables may repeat one, as before.
 - Every token: at least 24 RFC 7230 token characters. The relay compares SHA-256 digests, with
   every entry, in constant time.

@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { WebSocket, WebSocketServer } from 'ws';
 import { EndEvents, wsEnd } from '../src/splice';
 
-const labels = { closed: 'peer closed', error: 'peer error', text: 'text frame', pong: 'no pong' };
+const labels = { closed: 'peer closed', error: 'peer error', text: 'text frame', pong: 'no pong', slow: 'slow reader' };
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** A server-side WebSocket and its peer, which answers pings or not. */

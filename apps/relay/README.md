@@ -146,7 +146,7 @@ replace-me-on-call-team-token-hex-32     *
 
 Rules for every token, checked at start:
 
-- not starting with `#`, which makes a line a comment;
+- in the two files, not starting with `#`, which starts a comment there;
 - at least 24 characters, letters and digits (`openssl rand -hex 32`; prefix `mdrbc-` for a
   connector);
 - the same token in two places stops the relay. Only the v1 variables may repeat a token, as
@@ -161,8 +161,9 @@ Make a connector token with `printf 'mdrbc-%s\n' "$(openssl rand -hex 32)"`.
 - `RELAY_MAX_PER_NAME` caps the client sessions of one name.
 - `RELAY_MAX_CONNECTORS_PER_NAME` caps the connectors of one name: 2 by default, for a rollout.
 - New sessions go to the oldest connector of a name. A second one logs `connector-duplicate`.
-- A connector that leaves a session unanswered for 5 s is pinged, and dropped without a pong.
-  The session goes to the next connector of the name.
+- A connector that leaves a session unanswered for 3 s is pinged, and dropped without a pong.
+  Its waiting sessions go to the next connector of the name. One that answers keeps them.
+- A client that reads nothing for two ping intervals, with 1 MiB waiting, is cut: `slow reader`.
 - Connectors count per name, not per address: a cluster's connectors may share one address.
 
 A client waits at most 10 s for the connector. It gets an HTTP answer before any SSH byte:
@@ -204,7 +205,7 @@ line and restart the relay.
   why it went.
 - `connector-duplicate`: a second connector of a name, with both addresses.
 - `left`: a client that went before its connector answered.
-- `handover`: a session moved from a silent connector to the next.
+- `handover`: a session moved from a dropped connector to the next.
 - `open` and `close` gain `"mode":"pair"`, the name, the session and the connector's address.
 - The session is the first 8 characters of its id. The relay never logs a token or a whole id.
 

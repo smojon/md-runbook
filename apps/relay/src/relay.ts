@@ -41,6 +41,12 @@ export const MAX_FRAME = (256 << 10) + 1024;
 export const MAX_CONTROL_FRAME = 4096;
 /** How long a client waits for the connector's data socket. */
 export const ACCEPT_TIMEOUT_MS = 10_000;
+/**
+ * A connector silent on a session for this share of the accept timeout gets a ping, with as long
+ * again to answer. Silent then, it is dropped and its sessions go to the next connector, which
+ * still has the rest of the timeout (4 s of 10).
+ */
+const PROBE_SHARE = 0.3;
 /** Client addresses whose failed token checks are remembered at most (the oldest go first). */
 const MAX_FAILURE_CLIENTS = 10_000;
 /** How long a refused client may take to read the refusal before its socket is closed anyway. */
@@ -91,9 +97,15 @@ export interface Relay {
 
 const digest = (s: string): Buffer => createHash('sha256').update(s).digest();
 /** The browser's end of a session, in the log. */
-const CLIENT_LABELS: WsLabels = { closed: 'client closed', error: 'client error', text: 'text frame', pong: 'no pong' };
+const CLIENT_LABELS: WsLabels = { closed: 'client closed', error: 'client error', text: 'text frame', pong: 'no pong', slow: 'slow reader' };
 /** The connector's data socket, in the log. */
-const CONNECTOR_LABELS: WsLabels = { closed: 'connector closed', error: 'connector error', text: 'connector text frame', pong: 'connector no pong' };
+const CONNECTOR_LABELS: WsLabels = {
+  closed: 'connector closed',
+  error: 'connector error',
+  text: 'connector text frame',
+  pong: 'connector no pong',
+  slow: 'connector slow reader',
+};
 function destroySocket(this: Duplex): void {
   this.destroy();
 }
@@ -155,7 +167,7 @@ interface Connector {
   waiting: Set<Pending>;
   /** Closes it at relay shutdown. */
   shutdown(): void;
-  /** Pings it now; no pong within half the accept timeout drops it. */
+  /** Pings it now; no pong within PROBE_SHARE of the accept timeout drops it. */
   probe(): void;
 }
 
@@ -173,7 +185,7 @@ interface Pending {
   connector: Connector;
   created: number;
   timer?: NodeJS.Timeout;
-  handover?: NodeJS.Timeout;
+  probe?: NodeJS.Timeout;
   /** Takes the relay's listeners off the held socket. */
   detach(): void;
 }
@@ -543,34 +555,34 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     add(perName, name, 1);
     p.timer = setTimeout(() => fail(p, 504, 'accept timeout'), acceptTimeoutMs);
     p.timer.unref();
-    p.handover = setTimeout(() => handOver(p), acceptTimeoutMs / 2);
-    p.handover.unref();
+    p.probe = setTimeout(() => pending.has(p.id) && p.connector.probe(), acceptTimeoutMs * PROBE_SHARE);
+    p.probe.unref();
     connector.ws.send(JSON.stringify({ t: 'session', id, client: claim(client) }));
   }
 
   /**
-   * A connector that hasn't answered a session in half the accept timeout may be stale (a
-   * network blip, and it came back as a second connector). Probe it, and hand the session to the
-   * next live connector of the name, if any. Oldest-first stays the rule otherwise: a stolen
-   * token's second connector gets nothing while the first answers.
+   * A session of a connector that went (closed, or no pong to a probe) goes to the next live
+   * connector of the name, while the client still waits. False: none, or no time left. A connector
+   * that answers keeps its sessions until the accept timeout: a stolen token's second connector
+   * gets nothing while the oldest is alive (review of the handover).
    */
-  const handOver = (p: Pending): void => {
-    if (!pending.has(p.id)) return;
+  const handOver = (p: Pending, gone: Connector): boolean => {
+    if (!pending.has(p.id) || Date.now() - p.created >= acceptTimeoutMs) return false;
+    const next = connectors.get(p.name)?.find((c) => c !== gone && c.ws.readyState === WebSocket.OPEN);
+    if (!next) return false;
     const silent = p.connector;
-    silent.probe();
-    const next = connectors.get(p.name)?.find((c) => c !== silent && c.ws.readyState === WebSocket.OPEN);
-    if (!next) return;
     silent.waiting.delete(p);
     p.connector = next;
     next.waiting.add(p);
     log({ event: 'handover', mode: 'pair', client: p.client, token: p.token, name: p.name, session: short(p.id), from: silent.address, to: next.address });
     next.ws.send(JSON.stringify({ t: 'session', id: p.id, client: claim(p.client) }));
+    return true;
   };
 
   /** Takes a held client off the waiting list; `release`: its place in the caps goes too. */
   const unhold = (p: Pending, release: boolean): void => {
     clearTimeout(p.timer);
-    clearTimeout(p.handover);
+    clearTimeout(p.probe);
     pending.delete(p.id);
     p.connector.waiting.delete(p);
     p.detach();
@@ -628,7 +640,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
         setTimeout(() => {
           probing = false;
           if (lastPong < sent) gone('no pong', () => ws.terminate());
-        }, acceptTimeoutMs / 2).unref();
+        }, acceptTimeoutMs * PROBE_SHARE).unref();
       },
     };
     const gone = (why: string, end: () => void): void => {
@@ -640,7 +652,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       const rest = now.filter((x) => x !== c);
       if (rest.length > 0) connectors.set(name, rest);
       else connectors.delete(name);
-      for (const p of [...c.waiting]) fail(p, 503, 'connector gone');
+      for (const p of [...c.waiting]) if (!handOver(p, c)) fail(p, 503, 'connector gone');
       log({ event: 'connector-down', name, token, connector: address, why, ms: Date.now() - since, connectors: rest.length });
     };
     if (list.length > 0) log({ event: 'connector-duplicate', name, token, connector: address, other: list.map((x) => x.address).join(',') });

@@ -59,6 +59,8 @@ export interface WsLabels {
   error: string;
   text: string;
   pong: string;
+  /** It took nothing for two ping intervals while HIGH_WATER waited for it. */
+  slow: string;
 }
 
 /**
@@ -71,15 +73,19 @@ export function wsEnd(ws: WebSocket, labels: WsLabels, pingIntervalMs: number): 
   // Paused by the splice for backpressure: the relay doesn't read it, so can't see its pongs.
   let held = false;
   let alive = true;
+  // Since when the queue towards it has stayed at HIGH_WATER or more (0: below).
+  let stalled = 0;
   return {
     write(b, room) {
       ws.send(b, () => {
         if (waiting && ws.bufferedAmount < HIGH_WATER) {
           waiting = false;
+          stalled = 0;
           room();
         }
       });
       if (ws.bufferedAmount < HIGH_WATER) return true;
+      if (!waiting) stalled = Date.now();
       waiting = true;
       return false;
     },
@@ -101,7 +107,10 @@ export function wsEnd(ws: WebSocket, labels: WsLabels, pingIntervalMs: number): 
       ws.on('error', () => on.failed(labels.error));
       ws.on('pong', () => (alive = true));
       ping = setInterval(() => {
-        // While paused it isn't judged: a slow reader on the other side isn't this peer's fault.
+        // The reader is judged, not its pongs: a peer may send pongs unasked (RFC 6455 section
+        // 5.5.3) and never read, holding a session and a full queue for its whole lifetime.
+        if (waiting && Date.now() - stalled > 2 * pingIntervalMs) return on.failed(labels.slow, true);
+        // While paused it isn't judged on pongs: a slow reader on the other side isn't its fault.
         if (held) return;
         if (!alive) return on.failed(labels.pong, true);
         alive = false;
