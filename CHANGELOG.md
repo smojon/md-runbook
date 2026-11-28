@@ -2,6 +2,86 @@
 
 ## Unreleased
 
+## 0.37.0
+
+What's new:
+- **An ops host with no open port, through our own relay.**
+  - The ops pod dials out to one or two md-runbook relays; ssh and VS Code reach it there.
+  - SSH stays end to end. See
+    [Through our own relay](docs/features/ops-outbound.md#through-our-own-relay).
+- **Signed runbooks: fixes from a security review**, among them signing again and co-signing.
+- **Relay, web app and library server: the low findings** of the 2026-11-27 review.
+
+### Ops host without an open port: our own relay
+
+- **The relay's pairing mode.** Before, the relay only reached SSH servers that accept
+  connections (`RELAY_TARGETS`). Now:
+  - an ops host's connector dials out to the relay, and clients reach it by name;
+  - the relay joins the two; it sees only ciphertext;
+  - a connector token (`RELAY_CONNECTORS_FILE`, prefix `mdrbc-`) registers one name, optionally
+    only from given addresses;
+  - a client token (`RELAY_CLIENTS_FILE`) reaches the names it lists. Today's relay tokens
+    reach every name;
+  - a token on the wrong endpoint gets 401 and counts as a failed try;
+  - a waiting client gets a plain 503 or 504 before any SSH byte, so it can try the next relay;
+  - a session goes to the oldest connector of a name. It moves to another only when that one
+    misses a ping or closes.
+  - See [Pairing mode](apps/relay/README.md#pairing-mode) and
+    [the design](docs/design/relay-pairing.md).
+- **The connector, in the ops image:** `md-runbook-relay-connect`. It dials out over wss to one
+  or two relays and passes each session to the local sshd.
+  - It reconnects with backoff. A refused token waits 5 minutes, so it can't lock out an address.
+  - Each relay client reaches sshd from a 127.x address of its own, so sshd's per-address limits
+    count each client.
+- **For Kubernetes:** `apps/ops/kubernetes/relay-connector.yaml` adds the connector as a second
+  container of the ops pod.
+  - It runs as its own user (10002), with no Kubernetes token.
+  - `ops-egress.yaml` has the rule for the relays, and an outbound-only variant
+    (`ingress: []`).
+  - Break-glass: `kubectl port-forward`. No port opens by itself.
+- **The gate logs who the relay says the client is.** A login through the relay comes from
+  127.x. The gate reads the connector's note and logs `"via":"relay","relay_client":…`.
+  - It is a claim, in the log only: it decides nothing.
+  - The gate ignores a note that a block could have written, or one older than the connection.
+  - New `gate.conf` option `relay_sessions =`.
+- **ssh:** `md-runbook relay-connect --relay wss://… --name NAME --token-file FILE` is a
+  `ProxyCommand`. It tries the relays in order, and says why each one failed. See
+  [SSH through the relay](docs/features/cli.md#ssh-through-the-relay).
+- **VS Code:** a host with `"relay": "NAME"` is reached through the relays in the new setting
+  `mdRunbook.relays` (up to 2).
+  - **Set Relay Token…** and **Clear Relay Token…** keep the tokens in VS Code's secret storage.
+  - The host key stays pinned as before, so another server behind the relay shows a changed key.
+  - Relay connections follow VS Code's proxy settings. A TLS-inspecting proxy can read the token.
+  - See [Through a relay](docs/features/hosts.md#through-a-relay).
+- **From the threat-model review of pairing mode** (0 high, 3 medium):
+  - **A token per relay** (`MDRB_RELAY_TOKEN_FILES`): one relay's operator can't use the
+    connector's token at the other. Connector tokens need 32 random characters after `mdrbc-`.
+  - **A stolen connector token can't hide.** The relay logs `connector-duplicate`,
+    `connector-refused-limit` and `connector-ceiling`: alert on them.
+  - **Neighbours behind the cluster's address can't lock the connector out by accident.** A valid
+    connector token passes the address lockout, up to a ceiling.
+  - **Today's relay tokens reach no ops host** unless the new `RELAY_V1_NAMES` lists it.
+  - **A busy ops host says so,** instead of "not connected".
+  - **Hand out the host key with the token:** a `known_hosts` line for ssh, the fingerprint for
+    VS Code. See
+    [The host key with the token](docs/features/ops-outbound.md#the-host-key-with-the-token).
+- **Upgrade, ops host: sshd allows 3 logins in progress per address, and 30 s to finish one**
+  (`PerSourceMaxStartups 3`, `LoginGraceTime 30`).
+  - A hardware key's touch or PIN must come within 30 s.
+  - After 3 refused logins through one `kubectl port-forward`, start it again.
+- Not yet: the md-runbook app (web and phones) through pairing mode.
+- **Upgrade, ops host: the Kubernetes token is now in the container `ops` only.** Before, every
+  container of the pod got it. Copy all three into your own `md-runbook-ops.yaml`, then apply it:
+  - `automountServiceAccountToken: false` in the pod spec;
+  - the volume `api-token`;
+  - its mount in `ops` at `/var/run/secrets/kubernetes.io/serviceaccount`.
+  - All three or none: automount off without the volume stops sessions.
+- **Upgrade, ops host: the gate refuses sessions while another container of its pod has a
+  Kubernetes token.**
+  - The message names the container. A service mesh's own token doesn't count.
+  - A pod with `shareProcessNamespace: true`, or a debug container aimed at `ops`, is refused
+    too.
+
 ### Signed runbooks: review fixes
 
 - **Signing again trusted an edited manifest.** Before:
@@ -108,6 +188,14 @@ Low findings of the 2026-11-27 security review.
   - 0 for `RELAY_PING_SECONDS`: every session closed at once;
   - over 2147483 seconds (24.8 days) for `RELAY_PING_SECONDS` or
     `RELAY_CONNECT_TIMEOUT_SECONDS`: the timer went off after 1 ms.
+- **A slow but steady reader was cut for "no pong".** The relay's ping waited behind its data.
+  Now:
+  - progress counts as life;
+  - a ping stuck behind data gets two ping intervals, at least 30 s.
+- **A client that never read could hold a session for a day.** Now a reader that takes nothing
+  for that long, while 1 MiB waits, is cut.
+- **Upgrade:** a silent peer with data waiting is now cut after up to 60 s by default. Before, it
+  was about one ping interval.
 - **Relay logs didn't say which token a session used.** Now they name it by a short hash, such
   as `token-3f9a1b2c`. Never the token itself.
 - **A Caddy access log would have held the relay token.** The browser sends it in the

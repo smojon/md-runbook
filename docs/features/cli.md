@@ -485,7 +485,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false   # no token for the runbook's blocks to read
-      - uses: smojon/md-runbook@v0.36.0
+      - uses: smojon/md-runbook@v0.37.0
         with:
           runbook: runbooks/smoke.md
           params: |
