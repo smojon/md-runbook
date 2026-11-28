@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -57,6 +58,7 @@ func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, t
 				why = "the relay no longer has this session (404: too late, or handed to another connector)"
 			}
 		}
+		sshd.Close() // before the line
 		r.log.limited("session-failed", "relay-session-failed", "relay", base, "session", short, "client", client, "why", why)
 		return
 	}
@@ -65,9 +67,14 @@ func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, t
 	ws.SetReadIdle(2*ping + r.idleSlack)
 
 	// The sessions file first: it exists before the relay-session line and before any client byte
-	// reaches sshd (the splice starts after it), so the gate never sees a session without it.
+	// reaches sshd (the splice starts after it), so the gate never sees a session without it. It
+	// goes just before sshd's connection closes (its port may then be reused: no stale claim for
+	// the next connection), so also before the relay-session-end line.
+	removeFile := func() {}
 	if file := r.writeSessionFile(sshd.LocalAddr(), base, client, short); file != "" {
-		defer r.removeSessionFile(file)
+		var once sync.Once
+		removeFile = func() { once.Do(func() { r.removeSessionFile(file) }) }
+		defer removeFile()
 	}
 	local := sshd.LocalAddr().String()
 	kv := []string{"relay", base, "session", short, "client", client, "local", local}
@@ -77,7 +84,7 @@ func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, t
 	r.log.event("relay-session", kv...)
 
 	started := time.Now()
-	up, down, why := r.splice(ctx, ws, sshd)
+	up, down, why := r.splice(ctx, ws, sshd, removeFile)
 	r.log.event("relay-session-end", "relay", base, "session", short, "local", local, "why", why,
 		"up", strconv.FormatInt(up, 10), "down", strconv.FormatInt(down, 10), "ms", strconv.FormatInt(time.Since(started).Milliseconds(), 10))
 }
@@ -106,7 +113,8 @@ func (r *Runner) dialSSHD(ctx context.Context, src net.IP) (net.Conn, error) {
 // splice copies both ways until one side ends (section 1.4). Blocking writes are the
 // back-pressure: a relay that doesn't read stops the sshd reads, and the other way round. sshd
 // ending is a graceful close (1000) after its last bytes; the relay closing closes sshd.
-func (r *Runner) splice(ctx context.Context, ws *wsclient.Conn, sshd net.Conn) (up, down int64, why string) {
+// beforeClose runs just before sshd's connection is closed (the sessions file goes then).
+func (r *Runner) splice(ctx context.Context, ws *wsclient.Conn, sshd net.Conn, beforeClose func()) (up, down int64, why string) {
 	var nup, ndown atomic.Int64
 	done := make(chan string, 2)
 	go func() { // sshd → relay
@@ -181,6 +189,7 @@ func (r *Runner) splice(ctx context.Context, ws *wsclient.Conn, sshd net.Conn) (
 		// The relay closed (its close is answered) or failed: nothing to wait for.
 		ws.Close()
 	}
+	beforeClose()
 	sshd.Close()
 	// The copiers end: the relay reader on the relay's close (or when the grace is over), the
 	// sshd reader on the closed sshd.
@@ -214,9 +223,10 @@ func (r *Runner) prepareSessionsDir() {
 		return
 	}
 	off := func(err error) {
+		dir := r.sessionsDir
+		r.sessionsDir = "" // before the line, as everywhere: what is logged has happened
 		r.log.event("warning", "what", "sessions-dir", "why", err.Error()+
-			"; sessions files are off, so the gate won't log relay clients. Mount a writable volume (an emptyDir) on "+r.sessionsDir)
-		r.sessionsDir = ""
+			"; sessions files are off, so the gate won't log relay clients. Mount a writable volume (an emptyDir) on "+dir)
 	}
 	if err := os.MkdirAll(r.sessionsDir, 0o755); err != nil {
 		off(err)

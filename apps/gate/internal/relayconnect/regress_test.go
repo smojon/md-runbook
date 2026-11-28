@@ -55,6 +55,57 @@ func TestSessionFileBeforeFirstByte(t *testing.T) {
 	}
 }
 
+// At the end: the sessions file is gone before sshd's connection closes (its port may be reused
+// at once) and before the relay-session-end line. macOS CI once found it left after the line,
+// when it went in a defer after the line. Both ends: the relay closes, or sshd does.
+func TestSessionFileGoneAtTheEnd(t *testing.T) {
+	for _, relayCloses := range []bool{true, false} {
+		t.Run(map[bool]string{true: "relay closes", false: "sshd closes"}[relayCloses], func(t *testing.T) {
+			fr := newFakeRelay(t, false)
+			atEOF := make(chan error, 1)
+			dirs := make(chan string, 1)
+			sshd := newSSHD(t, func(c net.Conn) {
+				dir := <-dirs
+				ra := c.RemoteAddr().(*net.TCPAddr)
+				file := filepath.Join(dir, SessionFileName(ra.IP, ra.Port))
+				b := make([]byte, 1)
+				c.Read(b) // the relay's first byte: the session runs
+				if !relayCloses {
+					return // sshd ends the session
+				}
+				io.Copy(io.Discard, c) // until the connector closes it
+				_, err := os.Stat(file)
+				if err == nil {
+					err = errors.New("still there when sshd's connection closed")
+				} else if os.IsNotExist(err) {
+					err = nil
+				}
+				atEOF <- err
+			})
+			h := newHarness(t, sshd.ln.Addr().String(), fr.url())
+			dirs <- h.r.sessionsDir
+			h.start(t)
+			ctl := recv(t, fr.ctl, "the control socket")
+			offer(t, ctl, newID(), "203.0.113.5")
+			a := recv(t, fr.accepts, "the data socket")
+			ev := h.log.waitEvent(t, "relay-session", 1)
+			a.c.WriteMessage(wsclient.OpBinary, []byte("S"))
+			if relayCloses {
+				a.c.WriteClose(wsclient.CloseNormal, "")
+				if err := recv(t, atEOF, "sshd's EOF"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.log.waitEvent(t, "relay-session-end", 1)
+			host, port, _ := net.SplitHostPort(ev["local"])
+			p, _ := strconv.Atoi(port)
+			if _, err := os.Stat(filepath.Join(h.r.sessionsDir, SessionFileName(net.ParseIP(host), p))); !os.IsNotExist(err) {
+				t.Fatalf("sessions file left once relay-session-end is logged: %v", err)
+			}
+		})
+	}
+}
+
 // The relay's review fixes (pair-relay c5de340).
 
 // A late accept (the relay handed the session to another connector): 404 on the accept socket
