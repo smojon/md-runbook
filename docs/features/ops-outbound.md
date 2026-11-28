@@ -208,20 +208,33 @@ to the same relays, and the relay pairs the two.
 ### The relays
 
 1. Run each relay in pairing mode: [Pairing mode](../../apps/relay/README.md#pairing-mode).
-2. Make the connector's token: `printf 'mdrbc-%s\n' "$(openssl rand -hex 32)" > token`.
-3. Add its line to each relay's `RELAY_CONNECTORS_FILE`: `prod-eu mdrbc-…`, with the cluster's
-   egress ranges as the third field.
-4. Give each person a client token in `RELAY_CLIENTS_FILE`, for the names they need.
+2. Make a connector token for each relay: `printf 'mdrbc-%s\n' "$(openssl rand -hex 32)" > token1`,
+   then `token2`.
+3. Add each token's line to its own relay's `RELAY_CONNECTORS_FILE`: `prod-eu mdrbc-…
+   198.51.100.0/24`. The third field is the cluster's egress range: always set it.
+4. Give each person a client token in `RELAY_CLIENTS_FILE`, for the names they need. Hand out
+   the host key with it ([below](#the-host-key-with-the-token)).
 
 - **Two relays,** on different machines: one can fail.
-- **A fixed IP address for each:** the egress rule below names addresses, not hosts.
+- **A token per relay.** One relay's operator, or a copy of its file, then can't register your
+  name on the other relay.
+- **A dedicated, fixed address for each.** Not a CDN, not anycast, not a load balancer shared
+  with other sites. The egress rule below opens that address on TCP 443 for the whole pod.
+- **Web app tokens** (`RELAY_TOKEN`, `RELAY_TOKENS`) reach no pairing name, unless
+  `RELAY_V1_NAMES` lists it.
+
+**Alert on two events in the relays' logs.** Either can mean a stolen connector token:
+- `connector-duplicate`: a second connector registered for a name;
+- `connector-refused-limit`: a connector was refused, because the name already has its
+  connectors. A thief who registered first holds the name until you revoke the token.
 
 ### The connector in the ops pod
 
 ```sh
 ns="-n md-runbook-ops"
-kubectl $ns create secret generic md-runbook-ops-relay --from-file=token
-# In your copy: the relays (MDRB_RELAY_URLS), the name (MDRB_RELAY_NAME), the image.
+kubectl $ns create secret generic md-runbook-ops-relay --from-file=token1 --from-file=token2
+# In your copy: the relays (MDRB_RELAY_URLS), their token files (MDRB_RELAY_TOKEN_FILES), the
+# name (MDRB_RELAY_NAME), the image.
 kubectl $ns patch deployment md-runbook-ops --patch-file relay-connector.yaml
 kubectl $ns logs deployment/md-runbook-ops -c relay-connect
 ```
@@ -230,6 +243,9 @@ The log shows `relay-up` for each relay. The patch is
 [relay-connector.yaml](../../apps/ops/kubernetes/relay-connector.yaml).
 - **A second container, `relay-connect`,** with the ops image. It dials sshd inside the pod, on
   127.0.0.1. It listens on nothing.
+- **One token file per relay:** `MDRB_RELAY_TOKEN_FILES`, in the order of `MDRB_RELAY_URLS`.
+- **At most `MDRB_RELAY_MAX_SESSIONS` sessions at once,** 16 by default, up to 1024. The next
+  one is refused: the client sees HTTP 503.
 - **The gate's checks pass:** same pod, same service account. The admission policies match
   only Jobs and execs. The Jobs take the image of the container `ops`.
 - **No service account token in `relay-connect`.** The patch mounts the token in the container
@@ -238,14 +254,16 @@ The log shows `relay-up` for each relay. The patch is
 - **The gate checks it:** it refuses sessions while another container of its pod can use its
   token. A service mesh's sidecar, with a token for its own audience, passes.
 - **An account of its own:** `relay-connect` runs as uid 10002, not as `ops`.
-- **The connector's token is a Secret,** mounted in `relay-connect` only. Never put it in `env`: the cells
-  read every pod spec.
+- **The connector's tokens are a Secret,** mounted in `relay-connect` only. Never put them in
+  `env`: the cells read every pod spec.
 - **The sessions folder is read-only in `ops`.** Blocks run as `ops`: they can't forge a client
   address there.
 - **On an upgrade, set both images:**
   `kubectl $ns set image deployment/md-runbook-ops ops=IMAGE relay-connect=IMAGE`.
 - **Applying `md-runbook-ops.yaml` again keeps the patch.** `kubectl apply` leaves what it didn't
   set.
+- **GitOps:** Argo CD or Flux with pruning or self-heal may drop the patch, or `ingress: []`
+  below. Put both in the manifests your tool applies, and check your tool's settings.
 
 To remove it:
 
@@ -266,6 +284,30 @@ relays. Uncomment it, with their addresses, TCP 443.
   So each relay needs a fixed address.
 - The rule holds for the whole pod. The container `ops` reaches those addresses too: a small
   way out for a compromised gate, to machines you run.
+- The address must be the relay's alone. Behind a CDN or a shared load balancer, the same rule
+  would open every site there.
+
+### The host key with the token
+
+On the first connection, a relay in the wrong hands could pose as your ops host. So hand out
+the host key with each client token:
+- a `known_hosts` line under the `HostKeyAlias`, for ssh and the command line;
+- its `SHA256:` fingerprint, for VS Code's **Trust** prompt.
+
+Get both from the pod:
+
+```sh
+kubectl -n md-runbook-ops exec deploy/md-runbook-ops -c ops -- \
+  ssh-keygen -y -f /run/md-runbook-ops/ssh_host_ecdsa_key > host.pub
+printf 'ops-prod %s\n' "$(cut -d' ' -f1,2 host.pub)"   # the known_hosts line
+ssh-keygen -lf host.pub                                # SHA256:… for VS Code
+```
+
+- The pod's log has the same fingerprint:
+  `kubectl -n md-runbook-ops logs deployment/md-runbook-ops -c ops | grep 'host key'`.
+- With your own host key in the Secret `md-runbook-ops-hostkey`:
+  `ssh-keygen -y -f ssh_host_ecdsa_key > host.pub`.
+- The phone app is to take the key with its pairing, once it goes through the relay.
 
 ### Clients
 
@@ -280,20 +322,56 @@ Host ops-prod
 ```
 
 - **It tries the relays in order.** Once SSH bytes flow, it retries nothing.
-- **Pin the host key.** Compare it the first time with the pod's log:
-  `kubectl -n md-runbook-ops logs deployment/md-runbook-ops -c ops | grep 'host key'`.
+- **Add the `known_hosts` line first.** Or compare the fingerprint ssh shows with the one you
+  were given, before you answer `yes`.
 - **Never set `StrictHostKeyChecking no`.** A relay in the wrong hands could pose as your host.
-- The VS Code extension's host blocks and the app don't go through the relay yet.
+- **VS Code** goes through the relay too: `mdRunbook.relays` and a host's `relay`
+  ([Through a relay](hosts.md#through-a-relay)). Compare the fingerprint before **Trust**.
+- **The phone app** doesn't go through the relay yet: planned for 0.38.
+
+### Revoke and rotate tokens
+
+A relay reads its token files at start only. So revoking a token means restarting that relay,
+which drops every session on it. Use the two relays one at a time.
+
+**A client token:**
+1. On relay 1: replace the line in `RELAY_CLIENTS_FILE`, restart it. Its sessions drop.
+2. Give the person the new token. Until they have it, relay 2 still takes the old one.
+3. On relay 2: the same.
+
+To revoke at once, on both relays, accept that every session on them drops.
+
+**A connector token,** one relay at a time:
+1. Make a new token. Add its line to that relay's `RELAY_CONNECTORS_FILE`, next to the old one.
+2. Restart that relay. The old connector reconnects with the old token.
+3. Put the new token in the Secret `md-runbook-ops-relay`. Restart the ops pod.
+4. Remove the old line. Restart that relay again.
+5. Then the other relay.
+
+The other relay carries the sessions while one restarts.
+
+### Logs and proxies
+
+- **Never log the header `Sec-WebSocket-Protocol`.** It holds the token, in every reverse proxy
+  in front of a relay:
+  - Caddy: [Caddyfile.example](../../apps/relay/Caddyfile.example) redacts it. Keep Caddy's
+    `debug` off.
+  - nginx: no `$http_sec_websocket_protocol` in a `log_format`.
+  - Traefik: keep its access log's header fields at their default, `drop`.
+- **The relays' logs** hold client addresses, names and times, never tokens. Keep them only as
+  long as your log policy says, and as you need them to look into an alert.
 
 ### Client addresses through the relay
 
 sshd sees the connector, on 127.x:
 - **One address per client.** On Linux, the connector binds `127.h1.h2.h3` from a hash of the
-  client's address. So sshd's `PerSourcePenalties` count per client.
+  client's address. So sshd's `PerSourcePenalties` and `PerSourceMaxStartups` count per client.
 - **`from=` in `authorized_keys` sees only 127.x.** It can't name clients here: use
   certificates, or a key per person.
 - **The gate logs `relay_client`,** the address the relay names, next to `"via":"relay"`. It's
   the relay's word, in the log only ([the gate](../../apps/gate/README.md#through-the-relay)).
+- **The login is short.** The image's sshd allows 3 waiting logins per address, and 30 seconds
+  each ([before the login](../../apps/ops/README.md#in-a-cluster)).
 
 ### Outbound only
 
@@ -332,9 +410,9 @@ Nothing falls back by itself: a fallback would be an open port. A cluster admin 
 
 From the [threat model](../design/relay-pairing.md#threat-model):
 - **A compromised relay** sees ciphertext and metadata. It can deny service, or offer a new host
-  key: a pinned key stops that.
-- **A stolen connector token** serves its name only. A second connector logs
-  `connector-duplicate`. Pin its source ranges; revoke its line.
+  key: the key you handed out stops that.
+- **A stolen connector token** serves its name, on its relay only. Its source ranges limit where
+  it works. `connector-duplicate` and `connector-refused-limit` show it: revoke its line.
 - **A stolen client token** reaches sshd's login, nothing more. Scope it to names.
 - **Unchanged:** SSH end to end, every gate check, `authorized_keys`, certificates and the host
   key pin. Only the client address sshd sees changes.

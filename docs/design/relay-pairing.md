@@ -14,7 +14,8 @@ This is "option B" of [outbound-only ops hosts](../features/ops-outbound.md): no
   in one process. Either or both.
 - **Connector** (`md-runbook-relay-connect`, Go): keeps a control WebSocket open to each relay.
   Per session it dials sshd, then opens one data WebSocket.
-- **Clients**: `md-runbook relay-connect` (an ssh `ProxyCommand`), the VS Code extension, the app.
+- **Clients**: `md-runbook relay-connect` (an ssh `ProxyCommand`) and the VS Code extension. The
+  phone and web app: planned (0.38).
 
 ## Wire protocol
 
@@ -160,8 +161,10 @@ A pinned host key protects credentials and stops replay. It doesn't stop the res
 
 Storage:
 
-- Kubernetes: Secret `md-runbook-ops-relay`, key `token`. Mounted read-only, mode 0440, in the
-  connector's container only, at `/etc/md-runbook-relay/token`.
+- Kubernetes: Secret `md-runbook-ops-relay`, a key per relay (`MDRB_RELAY_TOKEN_FILES`). Mounted
+  read-only, mode 0440, in the connector's container only, under `/etc/md-runbook-relay/`.
+- A connector line without source ranges works from anywhere: give every line the cluster's
+  egress ranges.
 - Never an inline environment variable: the cells' ClusterRole reads pod specs.
 - Relay: the files as Docker secrets.
 
@@ -184,7 +187,10 @@ Storage:
   `apps/ops/kubernetes/relay-connector.yaml`.
 - Not inside the `ops` container: the session cleanup spares only sshd's process tree.
 - The pod stops automounting the service-account token. Only the `ops` container mounts it.
-- The connector listens on nothing. Under Compose it runs as a service with `network_mode: service:ops`.
+- The connector listens on nothing. Under Compose: planned, as a service with
+  `network_mode: service:ops` (not in `compose.example.yml` yet).
+- A token per relay (`MDRB_RELAY_TOKEN_FILES`): one relay's operator can't register the name on
+  the other.
 - Per session it binds a source address `127.h1.h2.h3` on Linux: 24 bits of a hash of the
   client's key.
 - sshd's `PerSourcePenalties` and `PerSourceMaxStartups` then count per client, not per relay.
@@ -198,14 +204,14 @@ New risks, and what limits them:
 
 | Risk | Mitigation |
 |---|---|
-| The relay is compromised. | It sees ciphertext and metadata only. It can deny service, or offer a new host key: clients pin keys. Two relays; break-glass with `kubectl port-forward`; host keys come with pairing. |
-| A connector token is stolen. | It serves one name. Sessions go to the oldest connector. `connector-duplicate` alerts. A CIDR pin; revoke its line in the relay's file. |
+| The relay is compromised. | It sees ciphertext and metadata only. It can deny service, or offer a new host key: clients pin keys. Two relays; break-glass with `kubectl port-forward`. The operator hands out the host key with the client token: a `known_hosts` line for ssh, the fingerprint for VS Code's Trust. The app is to take it with pairing (planned). |
+| A connector token is stolen. | It serves one name, on one relay (a token per relay). Sessions go to the oldest connector. Alert on `connector-duplicate` and `connector-refused-limit` in the relay logs. A CIDR pin on every connector line; revoke its line in the relay's file (a restart of that relay). |
 | A client token is stolen. | It reaches sshd's pre-auth surface, nothing more. Scoped names, caps, lockout, 127.x penalties. An SSH key is still required. |
 | Denial of service on the relay. | Two relays; port-forward; a manual, IP-restricted Service. |
 | Someone takes a name. | The operator binds each name to its tokens. |
 | Replay. | TLS only. Ids are random, 128 bits, single-use, valid 10 s, bound to name and token. |
 | One source address locks all out. | The 127.x source spreading. |
-| Trust on first use. | Host keys in pairing; the fingerprint in `kubectl logs`. Never `StrictHostKeyChecking no`. |
+| Trust on first use. | Today: the operator hands out the host key with the token, and users compare it before `yes` or Trust. Planned: host keys in the app's pairing. Never `StrictHostKeyChecking no`. |
 | The egress rule to IP:443. | Fixed addresses, documented. It is a small exfiltration path for the ops container too. |
 | A forged client address. | Parsed as an IP address, logged only. |
 | Malformed frames. | Size caps; fuzzing on the Go side. |

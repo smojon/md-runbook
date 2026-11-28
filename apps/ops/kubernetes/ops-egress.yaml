@@ -64,7 +64,9 @@ spec:
     #     - { protocol: TCP, port: 443 }
     # A NetworkPolicy names no host, only addresses: give each relay a fixed one. The rule holds
     # for the whole pod: the container ops reaches those addresses on 443 too. A compromised gate
-    # could send the host key there: a small way out, to machines you run.
+    # could send the host key there: a small way out, to machines you run. So each address must
+    # be the relay's alone: not a CDN, not anycast, not a load balancer shared with other sites
+    # (the rule would open all of them).
 #
 # ---- Outbound only (with relay-connector.yaml) ----
 # Once every client goes through the relays, sshd needs no connection from the pod network.

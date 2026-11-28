@@ -60,6 +60,9 @@ host through the relay. SSH runs end to end: the relay sees only encrypted traff
 
 3. **md-runbook: Set Relay Token…** (Run ▾, Hosts…, Command Palette): paste the client token
    from the relay's operator, once per relay.
+4. **Compare the fingerprint before you click Trust:** a relay in the wrong hands could pose as
+   the host on the first run. The operator hands out the host's `SHA256:…` with the token
+   ([the host key with the token](ops-outbound.md#the-host-key-with-the-token)).
 
 - `relay`: `a-z`, `0-9` and `-`, up to 63. **Add Host…** and **Edit…** ask for it too.
 - `url`: `wss://` or `https://`. `ws://` and `http://` only to `localhost` or `127.0.0.1`, for
@@ -72,6 +75,9 @@ host through the relay. SSH runs end to end: the relay sees only encrypted traff
 - **Clear Relay Token…** removes one, also for a relay no longer listed.
 - User settings only (in a remote window or dev container: that machine's settings). A
   workspace can't add a relay or point a host at one.
+- **A dev container can.** Its `devcontainer.json` may set that machine's settings
+  (`customizations.vscode.settings`): hosts and relays among them. Check a repository's dev
+  container before you open it, and compare the fingerprint all the same.
 
 Relays and proxies:
 
@@ -79,6 +85,9 @@ Relays and proxies:
   SSH to a host's own port doesn't.
 - A proxy that inspects TLS can then read the relay token: it travels in a WebSocket header.
   SSH itself stays encrypted end to end.
+- **Even without `http.proxy`:** VS Code adds the system's trusted certificates
+  (`http.systemCertificates`, on by default). Any inspecting CA your machine trusts, a
+  company's or an antivirus's, can read the token too.
 - Not tested behind a proxy yet.
 - To reach a relay directly, add its host name to `http.noProxy`. Or set `http.proxySupport` to
   `off`, which applies to every extension.

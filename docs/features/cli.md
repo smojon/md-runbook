@@ -350,9 +350,13 @@ Then `ssh ops-prod`. SSH runs end to end: the relay sees only encrypted traffic.
 - **A failed connection** is a cut, or a close with an error code (any code but `1000` or
   `1001`). stderr names it: `the relay closed the connection (1011)`.
 - **Host keys:** `HostKeyAlias` names the host in `known_hosts`, so the key is pinned to the
-  host, not to the relay. Never set `StrictHostKeyChecking no`: a relay or connector in the
-  wrong hands could then pose as your host. Check the key the first time: the ops pod logs its
-  fingerprint.
+  host, not to the relay.
+  - The relay's operator hands out a `known_hosts` line with your token
+    ([the host key with the token](ops-outbound.md#the-host-key-with-the-token)). Add it to
+    `~/.ssh/known_hosts` before the first `ssh ops-prod`.
+  - Without it, compare the fingerprint ssh shows with the one you were given before you answer
+    `yes`. A relay or connector in the wrong hands could pose as your host.
+  - Never set `StrictHostKeyChecking no`.
 - **A private CA** for the relay's certificate: set `NODE_EXTRA_CA_CERTS` to the CA file's
   absolute path. Node.js checks certificates against its own list, not the system's. A
   relative path would be read from the folder ssh runs in.
