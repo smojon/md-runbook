@@ -30,7 +30,12 @@ dump() {
     docker logs --tail 80 "$c" >&2 2>&1 || true
   done
 }
-trap 'rc=$?; [ "$rc" = 0 ] || dump; exit "$rc"' EXIT
+on_exit() {
+  local rc=$?
+  [ "$rc" = 0 ] || dump
+  exit "$rc"
+}
+trap on_exit EXIT
 # logs NAME: a container's output in NAME.log (a file: grep -q on a pipe can end it early, under pipefail).
 logs() { docker logs "$1" > "$work/$1.log" 2>&1; }
 # within SECONDS NAME PATTERN: the container's log has PATTERN within SECONDS.
@@ -89,7 +94,8 @@ echo "ci-ops $(cut -d' ' -f1,2 wrong_host_key.pub)" > wrong_known_hosts
 docker port ops > ports.txt
 cat ports.txt
 grep -q '^2222/' ports.txt && fail "the ops container publishes 2222"
-for a in 127.0.0.1 $(hostname -I); do
+read -ra addresses <<< "$(hostname -I)"
+for a in 127.0.0.1 "${addresses[@]}"; do
   if nc -z -w 2 "$a" 2222; then fail "something listens on $a:2222 on the runner"; fi
 done
 echo "ok: no SSH port on the runner"
