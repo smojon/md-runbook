@@ -1,0 +1,80 @@
+name: Relay connect (Windows)
+# `md-runbook relay-connect` as the ProxyCommand of Windows' own ssh.exe (docs/features/cli.md,
+# "On Windows"): sshd, the relay in pairing mode and the Go connector on one Windows runner, the
+# command line installed from its npm package, and ssh.exe through them in each ProxyCommand form
+# the docs name (scripts/ci/relay-connect-windows.ps1). The Linux end to end is ops.yml's
+# relay-pairing job.
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'src/cli/relayConnect.ts'
+      - 'src/cli/main.ts'
+      - 'packages/ssh/src/relay*'
+      - 'apps/relay/src/**'
+      - 'apps/relay/package*.json'
+      - 'apps/gate/cmd/md-runbook-relay-connect/**'
+      - 'apps/gate/internal/relayconnect/**'
+      - 'apps/gate/internal/wsclient/**'
+      - 'apps/gate/go.mod'
+      - 'scripts/build.js'
+      - 'scripts/pack-cli.js'
+      - 'scripts/ci/start-sshd-windows.ps1'
+      - 'scripts/ci/relay-connect-windows.ps1'
+      - '.github/workflows/relay-connect-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-connect-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ssh-exe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local # the toolchain go.mod names, which setup-go installs; never a download by go
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      # go.mod's toolchain line, exactly: go-version-file reads only its `go` line (1.27 = newest).
+      - id: go
+        run: echo "version=$(sed -n 's/^toolchain go//p' apps/gate/go.mod)" >> "$GITHUB_OUTPUT"
+        shell: bash
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - name: The command line, installed from its npm package as a user does
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/build.js
+          node scripts/pack-cli.js
+          (cd out/npm && npm pack --silent)
+          npm install -g ./out/npm/md-runbook-*.tgz
+          ls "$(npm prefix -g)" | grep -i md-runbook
+      - name: The relay
+        shell: bash
+        working-directory: apps/relay
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: The connector (Go, for Windows)
+        shell: bash
+        working-directory: apps/gate
+        run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/md-runbook-relay-connect.exe" ./cmd/md-runbook-relay-connect
+      - name: sshd
+        shell: pwsh
+        run: |
+          ./scripts/ci/start-sshd-windows.ps1
+          if ($LASTEXITCODE) { exit 1 }
+      - name: ssh.exe through the relay
+        shell: pwsh
+        timeout-minutes: 8
+        run: ./scripts/ci/relay-connect-windows.ps1 -Connector "$env:RUNNER_TEMP\md-runbook-relay-connect.exe"
