@@ -3,7 +3,8 @@ name: Ops host
 # manifest from apps/ops/kubernetes (Pod Security "restricted" enforced; each session's blocks
 # in a Job of their own), then the same image outside a cluster with a mounted kubeconfig, each
 # driven by the app's SSH code (test/ops.live.test.ts) through port-forwards. And the probe image (apps/probe): its formats
-# with docker, then its example manifest in a kind cluster.
+# with docker, then its example manifest in a kind cluster. And the relay's pairing mode end to end:
+# an ops host with no inbound port, reached through two relays (scripts/ci/ops-relay-pairing.sh).
 on:
   push:
     branches: ['**']
@@ -11,13 +12,15 @@ on:
       - 'apps/ops/**'
       - 'apps/probe/**'
       - 'apps/gate/**'
-      - 'apps/relay/compose.example.yml'
+      - 'apps/relay/**'
+      - 'src/cli/relayConnect.ts'
       - 'packages/ssh/**'
       - 'packages/core/src/kubeContext.ts'
       - 'test/ops.live.test.ts'
       - 'scripts/ci/ops-job-session.sh'
       - 'scripts/ci/ops-ssh-certs.sh'
       - 'scripts/ci/ops-audit-who.sh'
+      - 'scripts/ci/ops-relay-pairing.sh'
       - 'scripts/ci/probe-metrics.sh'
       - '.github/workflows/ops.yml'
   workflow_dispatch:
@@ -221,6 +224,38 @@ jobs:
           cat "$RUNNER_TEMP/pf.log" "$RUNNER_TEMP/pf-job.log" || true
           kubectl -n md-runbook-ops get configmap md-runbook-ops-keys -o yaml || true
           docker logs ops || true
+
+  # The relay's pairing mode end to end (docs/design/relay-pairing.md): the ops image with no SSH
+  # port published, two relays and md-runbook-relay-connect in its network namespace, OpenSSH with
+  # `md-runbook relay-connect` as ProxyCommand and the app's SSH code as clients. A kind cluster
+  # only for the ops host's kubeconfig (test/ops.live.test.ts runs kubectl).
+  relay-pairing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run compile
+      - name: Check the script
+        run: shellcheck -S warning scripts/ci/ops-relay-pairing.sh
+      - name: Build the images
+        run: |
+          docker build -t md-runbook-ops:ci -f apps/ops/Dockerfile apps
+          docker build -t md-runbook-relay:ci apps/relay
+      - name: Cluster
+        run: |
+          command -v kind || { sudo curl -fsSLo /usr/local/bin/kind https://kind.sigs.k8s.io/dl/v0.30.0/kind-linux-amd64 && sudo chmod +x /usr/local/bin/kind; }
+          kind create cluster --name relay --wait 180s
+      - name: Through two relays, with no inbound port
+        run: scripts/ci/ops-relay-pairing.sh
+      - name: Logs
+        if: failure()
+        run: |
+          for c in ops relay1 relay2 connector; do echo "--- docker logs $c"; docker logs "$c" 2>&1 || true; done
+          docker ps -a || true
 
   # The probe image (apps/probe): md-runbook-probe alone, as users run it next to their services.
   probe:

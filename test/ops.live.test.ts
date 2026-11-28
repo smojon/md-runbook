@@ -10,13 +10,20 @@
  *   MD_RUNBOOK_OPS_CONTEXT                 the context kubectl reports there
  *   MD_RUNBOOK_OPS_IN_CLUSTER=1            kubectl runs as the Pod's service account (RBAC checks)
  *
+ * Through the relay's pairing mode instead (an ops host that only dials out, connectRelay), as
+ * scripts/ci/ops-relay-pairing.sh runs it:
+ *
+ *   MD_RUNBOOK_OPS_RELAY=URL[,URL…]        the relays, tried in order; MD_RUNBOOK_OPS_TEST's host
+ *                                          is then the host's name at the relay (its port unused)
+ *   MD_RUNBOOK_OPS_RELAY_TOKEN_FILE        the client token for them
+ *
  * Skipped without them.
  */
 import { strict as assert } from 'node:assert';
 import * as fs from 'node:fs';
 import { after, before, describe, it } from 'node:test';
 import { RemoteSession, RemoteShell, hostKeyId, importPrivateKey } from '@md-runbook/ssh';
-import { connectTcp } from '@md-runbook/ssh/node';
+import { connectRelay, connectTcp } from '@md-runbook/ssh/node';
 import { checkKubeContext } from '@md-runbook/core/kubeContext';
 import { buildManifest, formatManifest } from '@md-runbook/core/signing';
 import { sshSign } from '@md-runbook/core/node';
@@ -26,12 +33,15 @@ const spec = process.env.MD_RUNBOOK_OPS_TEST;
 const [host = '', port = '0', user = ''] = (spec ?? '').split(':');
 const context = process.env.MD_RUNBOOK_OPS_CONTEXT ?? '';
 const inCluster = process.env.MD_RUNBOOK_OPS_IN_CLUSTER === '1';
+const relays = (process.env.MD_RUNBOOK_OPS_RELAY ?? '').split(',').filter(Boolean);
 
 describe('ops host', { skip: !spec && 'set MD_RUNBOOK_OPS_TEST to run' }, () => {
   let key: KeyPair;
   let pinned: string;
   let shell: RemoteShell;
-  const open = () => connectTcp(host, Number(port));
+  let relayToken = '';
+  const open = () =>
+    relays.length > 0 ? connectRelay({ relays: relays.map((url) => ({ url, token: relayToken })), name: host }) : connectTcp(host, Number(port));
   const opts = () => ({ username: user, key, verifyHostKey: (k: string) => hostKeyId(k) === pinned });
   /** Run unsigned text (the test's gate.conf allows it); stdout and the exit code. */
   const sh = async (text: string): Promise<{ code: number | null; out: string; err: string }> => {
@@ -44,6 +54,7 @@ describe('ops host', { skip: !spec && 'set MD_RUNBOOK_OPS_TEST to run' }, () => 
   before(async () => {
     key = await importPrivateKey(fs.readFileSync(process.env.MD_RUNBOOK_OPS_KEY!, 'utf8'));
     pinned = hostKeyId(fs.readFileSync(process.env.MD_RUNBOOK_OPS_HOST_PUB!, 'utf8'));
+    if (relays.length > 0) relayToken = fs.readFileSync(process.env.MD_RUNBOOK_OPS_RELAY_TOKEN_FILE!, 'utf8').trim();
     shell = await RemoteShell.connect(await open(), opts());
   });
   after(() => shell?.close());
