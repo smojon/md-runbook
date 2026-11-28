@@ -92,18 +92,25 @@ keys() {
   grep 'md-runbook-ops:' pod.log || true
 }
 # forward PORT: a new port-forward of the ops pod's sshd to PORT, the previous one ended. Ending
-# it also ends the connections it still held open to sshd: a refused login through it keeps its
-# unauthenticated slot (PerSourceMaxStartups 3, all from 127.0.0.1) while the port-forward lives.
+# it also ends the connections it still held open to sshd, a moment later: a refused login
+# through it keeps its unauthenticated slot (PerSourceMaxStartups 3, all from 127.0.0.1) while
+# the port-forward lives. Ready when its log says so: a test connection (nc -z) would hold a
+# slot too.
 pf_pid=
 forward() {
   if [ -n "$pf_pid" ]; then
     kill "$pf_pid" 2>/dev/null || true
     wait "$pf_pid" 2>/dev/null || true
+    sleep 3
   fi
   k port-forward "pod/$pod" "$1:2222" > "$work/pf-$1.log" 2>&1 &
   pf_pid=$!
-  listening "$1"
-  port=$1
+  for _ in $(seq 1 30); do
+    grep -q "Forwarding from 127.0.0.1:$1" "$work/pf-$1.log" && { port=$1; return 0; }
+    sleep 1
+  done
+  cat "$work/pf-$1.log" >&2
+  fail "no port-forward on 127.0.0.1:$1"
 }
 # The ops pod's log in pod.log (a file: grep -q on a pipe can end it early, under pipefail).
 snap() { k logs "$pod" -c ops > "$work/pod.log"; }
