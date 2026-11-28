@@ -672,7 +672,7 @@ func TestTextFrameOnDataSocket(t *testing.T) {
 	a.c.WriteMessage(wsclient.OpText, []byte("not SSH"))
 	_, _, err := a.c.ReadMessage()
 	var ce *wsclient.CloseError
-	if !errors.As(err, &ce) || ce.Code != wsclient.CloseUnsupportedData {
+	if !errors.As(err, &ce) || ce.Code != wsclient.ClosePolicyViolation {
 		t.Fatalf("%v", err)
 	}
 	recv(t, sshd.closed, "sshd closed")
@@ -738,16 +738,56 @@ func TestBadOffers(t *testing.T) {
 	ctl := recv(t, fr.ctl, "the control socket")
 	offer(t, ctl, "short", "203.0.113.5")
 	offer(t, ctl, "../../v1/connect?name=x&y", "203.0.113.5")
-	ctl.WriteMessage(wsclient.OpText, []byte(`{"t":"future-thing"}`))
-	h.log.waitEvent(t, "relay-message-ignored", 1)
-	if ev := h.log.events("relay-session-refused"); len(ev) != 2 || ev[0]["why"] != "bad session id" {
+	offer(t, ctl, newID()+"A", "203.0.113.5") // 23 characters
+	ctl.WriteMessage(wsclient.OpText, []byte(`{"t":"future-thing","more":[1]}`))
+	ctl.WriteMessage(wsclient.OpText, []byte(`{"t":"hello","ping":"soon"}`))
+	h.log.waitEvent(t, "relay-message-ignored", 2)
+	if ev := h.log.events("relay-session-refused"); len(ev) != 3 || ev[0]["why"] != "bad session id" {
 		t.Fatalf("%v", ev)
 	}
-	// Not JSON: the connector closes and reconnects.
-	ctl.WriteMessage(wsclient.OpText, []byte("{"))
-	recv(t, fr.ctl, "a new control socket")
-	if down := h.log.waitEvent(t, "relay-down", 1); down["why"] != "not JSON on the control socket" {
-		t.Fatalf("%v", down)
+	// Not a message (no JSON object with a string t), or binary: close 1008, then reconnect.
+	for i, bad := range []string{"{", `{"x":1}`, `{"t":null}`, `{"t":7}`, `[1]`, "null", ""} {
+		if bad == "" {
+			ctl.WriteMessage(wsclient.OpBinary, []byte(`{"t":"hello"}`))
+		} else {
+			ctl.WriteMessage(wsclient.OpText, []byte(bad))
+		}
+		_, _, err := ctl.ReadMessage()
+		var ce *wsclient.CloseError
+		if !errors.As(err, &ce) || ce.Code != wsclient.ClosePolicyViolation {
+			t.Fatalf("%q: %v", bad, err)
+		}
+		ctl = recv(t, fr.ctl, "a new control socket")
+		want := "not a message on the control socket"
+		if bad == "" {
+			want = "binary frame on the control socket"
+		}
+		if down := h.log.waitEvent(t, "relay-down", i+1); down["why"] != want {
+			t.Fatalf("%q: %v", bad, down)
+		}
+	}
+}
+
+// The data socket carries the token of the control socket that got the session, even when the
+// token file changed since (the relay answers another token with 404).
+func TestAcceptUsesTheControlSocketsToken(t *testing.T) {
+	fr := newFakeRelay(t, false)
+	sshd := newSSHD(t, nil)
+	h := newHarness(t, sshd.ln.Addr().String(), fr.url())
+	h.start(t)
+	ctl := recv(t, fr.ctl, "the control socket")
+	if err := os.WriteFile(h.r.cfg.TokenFile, []byte("mdrbc-rotated-0123456789abcdefgh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := newID()
+	offer(t, ctl, id, "203.0.113.5")
+	if a := recv(t, fr.accepts, "the data socket"); a.id != id {
+		t.Fatalf("%q", a.id)
+	}
+	// The next control socket reads the new token (which this relay refuses).
+	ctl.WriteClose(wsclient.CloseInternalError, "")
+	if ev := h.log.waitEvent(t, "relay-refused", 1); ev["status"] != "401" {
+		t.Fatalf("%v", ev)
 	}
 }
 
@@ -759,10 +799,36 @@ func TestClientLeft(t *testing.T) {
 	h.start(t)
 	ctl := recv(t, fr.ctl, "the control socket")
 	offer(t, ctl, newID(), "203.0.113.5")
-	if ev := h.log.waitEvent(t, "relay-session-failed", 1); ev["why"] != "the client left (410)" {
+	if ev := h.log.waitEvent(t, "relay-session-failed", 1); !strings.HasPrefix(ev["why"], "the session ended before it paired (410") {
 		t.Fatalf("%v", ev)
 	}
 	recv(t, sshd.closed, "sshd closed")
+	// Only that session: the control socket stays, and the next offer pairs.
+	fr.mu.Lock()
+	fr.acceptStatus = 0
+	fr.mu.Unlock()
+	offer(t, ctl, newID(), "203.0.113.5")
+	recv(t, fr.accepts, "the next data socket")
+	if down := h.log.events("relay-down"); len(down) != 0 {
+		t.Fatalf("the control socket went down: %v", down)
+	}
+}
+
+// A third connector for a name gets 429 with Retry-After 2 × ping; 403 (name or source range)
+// waits like 401.
+func TestRelayStatuses(t *testing.T) {
+	fr := newFakeRelay(t, false)
+	fr.refuseNext(refusal{status: 429, retryAfter: "60"}, refusal{status: 403}, refusal{status: 404}, refusal{status: 400})
+	h := newHarness(t, "127.0.0.1:1", fr.url())
+	h.start(t)
+	for _, want := range []time.Duration{60 * time.Second, 5 * time.Minute, 5 * time.Minute, time.Second} {
+		if d := recv(t, h.sleeps, "a backoff"); d != want {
+			t.Fatalf("%v, want %v", d, want)
+		}
+	}
+	if ev := h.log.events("relay-refused"); len(ev) != 2 || ev[0]["status"] != "403" || ev[1]["status"] != "404" {
+		t.Fatalf("%v", ev)
+	}
 }
 
 // The relay's client address is a claim: only an IP address is kept (and logged).

@@ -20,7 +20,7 @@ import (
 )
 
 // session runs one session (section 1.2): sshd first, then the data socket, then the splice.
-func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, id, claim string, ping time.Duration) {
+func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, tok, id, claim string, ping time.Duration) {
 	short := id[:8]
 	ip := ParseClient(claim)
 	client := ""
@@ -38,12 +38,13 @@ func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, i
 	}
 	defer sshd.Close()
 
-	ws, err := r.dial(ctx, base+AcceptPath+"?id="+url.QueryEscape(id), MaxFrame, r.acceptTimeout)
+	ws, err := r.dial(ctx, base+AcceptPath+"?id="+url.QueryEscape(id), tok, MaxFrame, r.acceptTimeout)
 	if err != nil {
+		// Only this session is dropped (sshd closes); the control socket goes on.
 		why := err.Error()
 		var he *wsclient.HandshakeError
 		if errors.As(err, &he) && he.Status == 410 {
-			why = "the client left (410)"
+			why = "the session ended before it paired (410: the client left or waited too long)"
 		}
 		r.log.event("relay-session-failed", "relay", base, "session", short, "client", client, "why", why)
 		return
@@ -158,7 +159,7 @@ func (r *Runner) splice(ctx context.Context, ws *wsclient.Conn, sshd net.Conn) (
 		// After its last bytes (writes are in order): close, and wait for the relay's answer.
 		ws.WriteClose(wsclient.CloseNormal, "")
 	case why == "text frame":
-		ws.WriteClose(wsclient.CloseUnsupportedData, "binary only")
+		ws.WriteClose(wsclient.ClosePolicyViolation, "binary only")
 	case why == "connector stopping":
 		ws.WriteClose(wsclient.CloseGoingAway, "connector stopping")
 		grace = min(grace, time.Second)

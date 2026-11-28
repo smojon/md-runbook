@@ -191,7 +191,7 @@ func (r *Runner) loop(ctx context.Context, base string) {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 			// Loud: nothing works until someone fixes the token, the name or the relay's files.
 			r.log.event("relay-refused", append(kv, "status", strconv.Itoa(e.status),
-				"fix", "check "+EnvTokenFile+" and "+EnvName+" against the relay's RELAY_CONNECTORS_FILE, and that the relay runs pairing mode")...)
+				"fix", "check "+EnvTokenFile+" and "+EnvName+" against the relay's RELAY_CONNECTORS_FILE (and its source ranges), and that the relay runs pairing mode")...)
 		default:
 			r.log.event("relay-down", kv...)
 		}
@@ -209,16 +209,35 @@ type message struct {
 	ID     string  `json:"id,omitempty"`
 	Client string  `json:"client,omitempty"`
 	Why    string  `json:"why,omitempty"`
+
+	bad bool // a known t whose other fields don't fit
 }
 
-// idRE: a session id, 128 bits in base64url (22 characters), with room to spare.
-var idRE = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
-
-func (r *Runner) dial(ctx context.Context, rawURL string, max int64, timeout time.Duration) (*wsclient.Conn, error) {
-	tok, err := ReadToken(r.cfg.TokenFile)
-	if err != nil {
-		return nil, err
+// parseMessage: a JSON object with a string t, or not a message (the relay closes with 1008
+// for that, and so do we). Unknown t values are the caller's to ignore.
+func parseMessage(data []byte) (message, bool) {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil || raw == nil {
+		return message{}, false
 	}
+	var t string
+	if rt := raw["t"]; len(rt) == 0 || rt[0] != '"' || json.Unmarshal(rt, &t) != nil {
+		return message{}, false
+	}
+	var m message
+	if json.Unmarshal(data, &m) != nil {
+		return message{T: t, bad: true}, true
+	}
+	return m, true
+}
+
+// idRE: a session id, 16 random bytes in base64url: 22 characters.
+var idRE = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
+
+// dial opens a socket with the connector's token. Sessions use the token of the control socket
+// that offered them (the relay accepts no other), so a rotated token file is read only for the
+// next control socket.
+func (r *Runner) dial(ctx context.Context, rawURL, tok string, max int64, timeout time.Duration) (*wsclient.Conn, error) {
 	return wsclient.Dial(ctx, rawURL, wsclient.Options{
 		Protocols:        []string{Subprotocol, "token." + tok},
 		TLS:              r.tls,
@@ -230,7 +249,11 @@ func (r *Runner) dial(ctx context.Context, rawURL string, max int64, timeout tim
 
 // control runs one control connection: register, then take session offers until it ends.
 func (r *Runner) control(ctx context.Context, base string) ending {
-	c, err := r.dial(ctx, base+ControlPath+"?name="+url.QueryEscape(r.cfg.Name), MaxControl, r.handshake)
+	tok, err := ReadToken(r.cfg.TokenFile)
+	if err != nil {
+		return ending{why: err.Error()}
+	}
+	c, err := r.dial(ctx, base+ControlPath+"?name="+url.QueryEscape(r.cfg.Name), tok, MaxControl, r.handshake)
 	if err != nil {
 		var he *wsclient.HandshakeError
 		if errors.As(err, &he) {
@@ -285,13 +308,17 @@ func (r *Runner) control(ctx context.Context, base string) ending {
 			return end(err.Error(), 0)
 		}
 		if op != wsclient.OpText {
-			c.WriteClose(wsclient.CloseUnsupportedData, "text only")
+			c.WriteClose(wsclient.ClosePolicyViolation, "text only")
 			return end("binary frame on the control socket", 0)
 		}
-		var m message
-		if err := json.Unmarshal(data, &m); err != nil {
-			c.WriteClose(wsclient.CloseInvalidData, "not JSON")
-			return end("not JSON on the control socket", 0)
+		m, ok := parseMessage(data)
+		if !ok {
+			c.WriteClose(wsclient.ClosePolicyViolation, "a JSON object with a string t")
+			return end("not a message on the control socket", 0)
+		}
+		if m.bad {
+			r.log.event("relay-message-ignored", "relay", base, "t", m.T, "why", "fields of the wrong type")
+			continue
 		}
 		switch m.T {
 		case "hello":
@@ -304,7 +331,7 @@ func (r *Runner) control(ctx context.Context, base string) ending {
 			}
 			hello = true
 		case "session":
-			r.offer(ctx, base, c, m.ID, m.Client, ping)
+			r.offer(ctx, base, c, tok, m.ID, m.Client, ping)
 		default:
 			r.log.event("relay-message-ignored", "relay", base, "t", m.T)
 		}
@@ -312,7 +339,7 @@ func (r *Runner) control(ctx context.Context, base string) ending {
 }
 
 // offer takes or refuses a session the relay offers.
-func (r *Runner) offer(ctx context.Context, base string, ctl *wsclient.Conn, id, client string, ping time.Duration) {
+func (r *Runner) offer(ctx context.Context, base string, ctl *wsclient.Conn, tok, id, client string, ping time.Duration) {
 	if !idRE.MatchString(id) {
 		r.log.event("relay-session-refused", "relay", base, "why", "bad session id")
 		return
@@ -327,7 +354,7 @@ func (r *Runner) offer(ctx context.Context, base string, ctl *wsclient.Conn, id,
 	go func() {
 		defer r.sessions.Done()
 		defer func() { <-r.slots }()
-		r.session(ctx, base, ctl, id, client, ping)
+		r.session(ctx, base, ctl, tok, id, client, ping)
 	}()
 }
 
