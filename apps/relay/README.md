@@ -8,7 +8,7 @@ SSH runs in the browser. The relay only ever sees encrypted SSH traffic. It does
 address connects to which server, and when, and that is all it logs.
 
 The phone apps connect to SSH servers directly, without a relay. An ops host that only dials out
-(pairing mode) they can't reach yet: planned for 0.38.
+(pairing mode): the app reaches it too (0.38), on phones and the web.
 
 ## What keeps it from being an open proxy
 

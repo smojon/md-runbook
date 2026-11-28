@@ -1,8 +1,10 @@
 /**
  * The hosts the app can run cells on: name, address, user and, once the user trusted it, the
- * server's host key. Kept in storage/kv (no secrets here: the app's key is in storage/secure) and
+ * server's host key. A host may go through a relay (an ops host that only dials out): then its
+ * name at the relay is what connects; hostname and port still name the host key's pin. Kept in storage/kv (no secrets here: the app's key is in storage/secure) and
  * loaded once at start; screens read it with useHosts().
  */
+import { RELAY_NAME } from '@md-runbook/ssh/relayRules';
 import { useSyncExternalStore } from 'react';
 import { getJson, setJson } from '../storage/kv';
 
@@ -18,6 +20,13 @@ export interface Host {
   hostKey?: string;
   /** What the server runs, learnt on the first connection: sh/bash (Linux, macOS) or Windows PowerShell. */
   platform?: 'posix' | 'windows';
+  /**
+   * 'relay': reached through the relays (ssh/relaySettings.ts) by its name there, `relayName`,
+   * not at hostname:port. Absent: straight to hostname:port (the web: through the relay's /v1/ssh).
+   */
+  via?: 'relay';
+  /** The host's name at the relays (`a-z`, `0-9`, `-`, up to 63): set exactly when `via` is. */
+  relayName?: string;
 }
 
 export type HostInput = Omit<Host, 'id' | 'hostKey' | 'platform'>;
@@ -27,6 +36,7 @@ export interface HostMessages {
   hostnameMissing: string;
   portInvalid: string;
   usernameMissing: string;
+  relayNameInvalid: string;
 }
 
 const KEY = 'hosts.v1';
@@ -45,7 +55,8 @@ const isHost = (v: unknown): v is Host => {
     typeof h.username === 'string' &&
     (h.hostKey === undefined || typeof h.hostKey === 'string') &&
     (h.group === undefined || typeof h.group === 'string') &&
-    (h.platform === undefined || h.platform === 'posix' || h.platform === 'windows')
+    (h.platform === undefined || h.platform === 'posix' || h.platform === 'windows') &&
+    (h.via === undefined ? h.relayName === undefined : h.via === 'relay' && typeof h.relayName === 'string')
   );
 };
 const isHostList = (v: unknown): v is Host[] => Array.isArray(v) && v.every(isHost);
@@ -71,6 +82,7 @@ export function validateHost(input: HostInput, messages: HostMessages): string[]
   if (input.hostname.trim() === '' || /\s/.test(input.hostname.trim())) errors.push(messages.hostnameMissing);
   if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) errors.push(messages.portInvalid);
   if (input.username.trim() === '' || /\s/.test(input.username.trim())) errors.push(messages.usernameMissing);
+  if (input.via === 'relay' && !RELAY_NAME.test(input.relayName?.trim() ?? '')) errors.push(messages.relayNameInvalid);
   return errors;
 }
 
@@ -80,6 +92,7 @@ const clean = (input: HostInput): HostInput => ({
   port: input.port,
   username: input.username.trim(),
   ...(input.group?.trim() ? { group: input.group.trim() } : {}),
+  ...(input.via === 'relay' ? { via: 'relay' as const, relayName: input.relayName?.trim() ?? '' } : {}),
 });
 
 export function addHost(input: HostInput): Host {
@@ -88,7 +101,10 @@ export function addHost(input: HostInput): Host {
   return h;
 }
 
-/** Address changes drop the trusted host key: another machine may answer there. */
+/**
+ * Address changes drop the trusted host key: another machine may answer there. Going through the
+ * relay or not keeps it (as VS Code does): a different server behind the relay shows a changed key.
+ */
 export function updateHost(id: string, input: HostInput): Host | undefined {
   const old = hosts.find((h) => h.id === id);
   if (!old) return undefined;
@@ -134,7 +150,7 @@ export function useHosts(): readonly Host[] {
   return useSyncExternalStore(subscribe, () => hosts);
 }
 
-/** `user@host` or `user@host:port` when the port is not 22. */
+/** `user@host` or `user@host:port` when the port is not 22 (the pin's name, also through a relay). */
 export function hostLabel(h: Host): string {
   return `${h.username}@${h.hostname}${h.port === 22 ? '' : `:${h.port}`}`;
 }

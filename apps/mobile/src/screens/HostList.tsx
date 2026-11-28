@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import { Link, router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FlatList, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { VAR_NAME_RE } from '@md-runbook/core/secrets';
 import { Host, hostLabel, useHosts } from '../hosts/store';
@@ -34,13 +34,16 @@ import {
   useSignerName,
 } from '../settings/store';
 import { notificationsSupported, turnOnNotifications } from '../notifications/runs';
+import type { RelayTokenIssue } from '@md-runbook/ssh/relayRules';
 import {
-  badTokenCharacter,
-  getRelayToken,
+  MAX_RELAYS,
+  RelayEntry,
+  getRelayList,
   getRelayUrlSetting,
+  relayTokenProblem,
   relayUrlProblem,
   sameOriginRelay,
-  setRelaySettings,
+  setRelayList,
 } from '../ssh/relaySettings';
 import { publicBaseOf, toPublicRelayUrl } from '../settings/publicAddress';
 import { normalizePublicUrl, publicUrlProblem, runtimeConfig, useRuntimeConfig } from '../settings/runtimeConfig';
@@ -63,7 +66,7 @@ import { TrustedSignersSection } from './TrustedSigners';
 import { KeyCertificateSection } from './KeyCertificate';
 import { ConfirmPatternsSetting, RedactionSection, RunningSection } from './RunSettings';
 
-/** The hosts, the app's public key to put on them and, on the web, the relay settings. */
+/** The hosts, the app's public key to put on them, and the settings (the relays among them). */
 export function HostList() {
   const styles = useStyles();
   const colors = usePalette();
@@ -147,7 +150,8 @@ export function HostList() {
           <RunningSection />
           <NotificationsSection />
           {Platform.OS === 'web' ? <PublicAddressSection /> : null}
-          {Platform.OS === 'web' ? <RelaySection /> : null}
+          {/* Phones too: hosts behind a relay (an ops host that only dials out) go through it. */}
+          <RelaySection />
         </>
       }
     />
@@ -176,6 +180,7 @@ function HostRow({ host, first }: { host: Host; first: boolean }) {
             {' · '}
             {host.hostKey ? t.hostKeyTrusted : t.hostKeyNotTrusted}
             {host.platform ? ` · ${t.hostPlatform[host.platform]}` : ''}
+            {host.via === 'relay' ? ` · ${t.hostViaRelayMeta(host.relayName ?? '')}` : ''}
           </Text>
         </View>
       </Pressable>
@@ -842,101 +847,146 @@ function SecretsSection() {
 }
 
 /**
- * Relay (web): its address (by default this server's relay, when the page's own origin answers as
- * one) and token; Pair a device shows them as a code for another device's web app, and Pair with
- * another device scans such a code (pairing/payload.ts).
+ * Relays: up to two addresses with their tokens, tried in order (ssh/relaySettings.ts). On the
+ * web the first is how every host is reached (by default this server's relay, when the page's own
+ * origin answers as one); everywhere, hosts set to go through a relay use them. Pair a device
+ * shows them as a code for another device, and Pair with another device scans such a code
+ * (pairing/payload.ts).
  */
 function RelaySection() {
   const styles = useStyles();
   const colors = usePalette();
-  const [url, setUrl] = useState('');
+  const web = Platform.OS === 'web';
+  const [drafts, setDrafts] = useState<RelayEntry[]>([{ url: '', token: '' }]);
   /** This server's relay, when the page's origin is one. */
   const [own, setOwn] = useState<string | undefined>();
-  const [token, setToken] = useState('');
   const [saved, setSaved] = useState(false);
-  const [tokenProblem, setTokenProblem] = useState<string | undefined>();
+  const [tokenProblems, setTokenProblems] = useState<(RelayTokenIssue | undefined)[]>([]);
   const [pairing, setPairing] = useState(false);
   const [noCamera, setNoCamera] = useState(false);
+  /** Typed before the saved relays were read: kept. */
+  const touched = useRef(false);
   useEffect(() => {
     let live = true;
-    void Promise.all([getRelayUrlSetting(), getRelayToken(), sameOriginRelay()]).then(([set, tok, here]) => {
+    void Promise.all([getRelayList(), sameOriginRelay()]).then(([list, here]) => {
       if (!live) return;
       setOwn(here);
+      if (touched.current) return;
       // The address the user set wins; none set: this server's relay.
-      setUrl((typed) => typed || set || here || '');
-      setToken((typed) => typed || tok);
+      const shown = list.map((e, i) => ({ url: i === 0 && e.url === '' ? (here ?? '') : e.url, token: e.token }));
+      setDrafts(shown.length > 0 ? shown : [{ url: here ?? '', token: '' }]);
     });
     return () => {
       live = false;
     };
   }, []);
-  const urlProblem = url.trim() === '' ? undefined : relayUrlProblem(url);
+  const isOwn = (url: string): boolean => own !== undefined && url.trim().replace(/\/+$/, '') === own;
+  const urlProblems = drafts.map((d) => (d.url.trim() === '' ? undefined : relayUrlProblem(d.url)));
+  const blocked = urlProblems.some((p) => p !== undefined);
+  const change = (next: RelayEntry[]): void => {
+    touched.current = true;
+    setSaved(false);
+    setDrafts(next);
+  };
+  const edit = (i: number, part: Partial<RelayEntry>): void => change(drafts.map((d, k) => (k === i ? { ...d, ...part } : d)));
   const save = async (): Promise<void> => {
-    // Refused here rather than as a failed connection later: the browser can't send such a token.
-    const bad = badTokenCharacter(token);
-    setTokenProblem(bad === undefined ? undefined : t.relayTokenInvalid(bad));
-    if (bad !== undefined || urlProblem) return;
-    await setRelaySettings({ url, token });
+    // Refused here rather than as a failed connection later. An address with no token: asked for,
+    // unless it is this server's relay (emptying the token removes a relay, as before).
+    const problems = drafts.map((d) =>
+      d.token === '' ? (d.url.trim() !== '' && !isOwn(d.url) ? ('empty' as const) : undefined) : relayTokenProblem(d.token),
+    );
+    setTokenProblems(problems);
+    if (blocked || problems.some((p) => p !== undefined)) return;
+    // On the phones there is no "this server's relay": an entry with no address is none.
+    await setRelayList(web ? drafts : drafts.filter((d) => d.url.trim() !== ''));
     setSaved(true);
   };
   return (
     <View testID="relay-settings" style={styles.section}>
       <Text style={styles.sectionTitle}>{t.relayTitle}</Text>
-      <Text style={styles.help}>{t.relayHelp}</Text>
-      <Text style={styles.label}>{t.relayUrl}</Text>
-      <TextInput
-        testID="relay-url"
-        accessibilityLabel={t.relayUrl}
-        style={styles.input}
-        value={url}
-        onChangeText={(v) => {
-          setUrl(v);
-          setSaved(false);
-        }}
-        placeholder={own ?? t.relayUrlPlaceholder}
-        placeholderTextColor={colors.placeholder}
-        autoCapitalize="none"
-        autoCorrect={false}
-      />
-      {own && url.trim().replace(/\/+$/, '') === own ? (
-        <Text testID="relay-same-origin" style={styles.help}>
-          {t.relaySameOrigin(own)}
-        </Text>
-      ) : null}
-      {urlProblem ? (
-        <Text testID="relay-url-problem" style={styles.error}>
-          {t.relayUrlProblem[urlProblem]}
-        </Text>
-      ) : null}
-      <Text style={styles.label}>{t.relayToken}</Text>
-      <TextInput
-        testID="relay-token"
-        accessibilityLabel={t.relayToken}
-        style={styles.input}
-        value={token}
-        onChangeText={(v) => {
-          setToken(v);
-          setSaved(false);
-        }}
-        secureTextEntry
-        autoCapitalize="none"
-        autoCorrect={false}
-      />
-      {tokenProblem ? (
-        <Text testID="relay-token-problem" role="alert" style={styles.error}>
-          {tokenProblem}
-        </Text>
-      ) : null}
+      <Points items={web ? t.relayPointsWeb : t.relayPointsPhone} textStyle={styles.help} />
+      {drafts.map((d, i) => {
+        const n = i + 1;
+        const suffix = i === 0 ? '' : `-${n}`;
+        const urlProblem = urlProblems[i];
+        const tokenProblem = tokenProblems[i];
+        return (
+          <View key={i}>
+            <Text style={styles.label}>{t.relayUrlN(n)}</Text>
+            <TextInput
+              testID={`relay-url${suffix}`}
+              accessibilityLabel={t.relayUrlN(n)}
+              style={styles.input}
+              value={d.url}
+              onChangeText={(url) => edit(i, { url })}
+              placeholder={i === 0 ? (own ?? t.relayUrlPlaceholder) : t.relayUrlPlaceholder}
+              placeholderTextColor={colors.placeholder}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            {i === 0 && own && isOwn(d.url) ? (
+              <Text testID="relay-same-origin" style={styles.help}>
+                {t.relaySameOrigin(own)}
+              </Text>
+            ) : null}
+            {i > 0 ? <Text style={styles.help}>{t.relaySecondHelp}</Text> : null}
+            {/* What is wrong, never what was typed. */}
+            {urlProblem ? (
+              <Text testID={`relay-url-problem${suffix}`} style={styles.error}>
+                {t.relayUrlProblem[urlProblem]}
+              </Text>
+            ) : null}
+            <Text style={styles.label}>{t.relayTokenN(n)}</Text>
+            <TextInput
+              testID={`relay-token${suffix}`}
+              accessibilityLabel={t.relayTokenN(n)}
+              style={styles.input}
+              value={d.token}
+              onChangeText={(token) => edit(i, { token })}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            {tokenProblem ? (
+              <Text testID={`relay-token-problem${suffix}`} role="alert" style={styles.error}>
+                {t.relayTokenIssue[tokenProblem]}
+              </Text>
+            ) : null}
+          </View>
+        );
+      })}
       <View style={styles.chips}>
         <Pressable
           testID="relay-save"
           accessibilityRole="button"
-          disabled={urlProblem !== undefined}
+          disabled={blocked}
           onPress={() => void save()}
-          style={[styles.button, urlProblem !== undefined && styles.disabled]}
+          style={[styles.button, blocked && styles.disabled]}
         >
           <Text style={styles.buttonText}>{saved ? t.relaySaved : t.save}</Text>
         </Pressable>
+        {drafts.length < MAX_RELAYS ? (
+          <Pressable
+            testID="relay-add-second"
+            accessibilityRole="button"
+            onPress={() => change([...drafts, { url: '', token: '' }])}
+            style={styles.button}
+          >
+            <Text style={styles.buttonText}>{t.relayAddSecond}</Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            testID="relay-remove-second"
+            accessibilityRole="button"
+            onPress={() => {
+              setTokenProblems(tokenProblems.slice(0, 1));
+              change(drafts.slice(0, 1));
+            }}
+            style={styles.button}
+          >
+            <Text style={styles.buttonText}>{t.relayRemoveSecond}</Text>
+          </Pressable>
+        )}
         <Pressable
           testID="relay-pair-device"
           accessibilityRole="button"

@@ -20,11 +20,19 @@ import { ClientRequest, IncomingMessage, get as httpGet } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { WebSocket } from 'ws';
 
-export const RELAY_PROTOCOL = 1;
-export const RELAY_SUBPROTOCOL = 'mdrb-relay.v1';
-export const PAIR_CAPABILITY = 'pair.v1';
-/** A host's name at the relay (the relay checks the same). */
-export const RELAY_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+import {
+  CONNECTOR_TOKEN_PREFIX,
+  PAIR_CAPABILITY,
+  RELAY_NAME,
+  RELAY_PROTOCOL,
+  RELAY_REASON_HEADER,
+  RELAY_SUBPROTOCOL,
+  RELAY_TOKEN_MIN_LENGTH,
+  relayTokenIssue,
+} from './relayRules';
+
+// The rules the app shares (relayRules.ts has no Node module), here as before.
+export { CONNECTOR_TOKEN_PREFIX, PAIR_CAPABILITY, RELAY_NAME, RELAY_PROTOCOL, RELAY_SUBPROTOCOL, RELAY_TOKEN_MIN_LENGTH };
 /** The largest frame sent: the relay takes up to 257 KiB, smaller frames interleave better. */
 export const RELAY_CHUNK = 64 << 10;
 /** Bytes queued towards the relay above which no more are taken (the relay's HIGH_WATER). */
@@ -74,32 +82,24 @@ export function relayUrlProblem(url: string): string | undefined {
   return u.protocol === 'ws:' || u.protocol === 'http:' ? 'needs wss:// (ws:// only to localhost or 127.0.0.1)' : 'needs wss://';
 }
 
-/** A connector's token (the relay's RELAY_CONNECTORS_FILE) starts with this; no client token does. */
-export const CONNECTOR_TOKEN_PREFIX = 'mdrbc-';
-
-/** The relay refuses shorter tokens of any kind (apps/relay). */
-export const RELAY_TOKEN_MIN_LENGTH = 24;
-
 /**
  * Why this can't be a client token, or undefined: empty, a connector's token (`mdrbc-`: the relay
  * would refuse it and count a failed check), a character a subprotocol can't carry (RFC 7230
  * token characters), or shorter than the relay takes.
  */
 export function relayTokenProblem(token: string): string | undefined {
-  if (token === '') return 'the token is empty';
-  if (token.startsWith(CONNECTOR_TOKEN_PREFIX)) return `this is a connector's token (${CONNECTOR_TOKEN_PREFIX}…), not a client token: use the token the relay's operator gave you for clients`;
-  const bad = [...token].find((ch) => !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]$/.test(ch));
-  if (bad === undefined) return token.length < RELAY_TOKEN_MIN_LENGTH ? `the token is shorter than ${RELAY_TOKEN_MIN_LENGTH} characters: the relay refuses it` : undefined;
-  // Described, never shown: it is part of a secret.
-  const kind =
-    bad === ' ' || bad === '\t'
-      ? 'a space'
-      : /[\x00-\x1f\x7f]/.test(bad)
-        ? 'a control character'
-        : bad.codePointAt(0)! > 0x7f
-          ? 'a non-ASCII character'
-          : 'punctuation that is not allowed (such as / = , ; : " or brackets)';
-  return `the token holds ${kind}, which a WebSocket subprotocol can't carry`;
+  // Described, never shown: a character is part of a secret.
+  const words: Record<NonNullable<ReturnType<typeof relayTokenIssue>>, string> = {
+    empty: 'the token is empty',
+    connector: `this is a connector's token (${CONNECTOR_TOKEN_PREFIX}…), not a client token: use the token the relay's operator gave you for clients`,
+    short: `the token is shorter than ${RELAY_TOKEN_MIN_LENGTH} characters: the relay refuses it`,
+    space: "the token holds a space, which a WebSocket subprotocol can't carry",
+    control: "the token holds a control character, which a WebSocket subprotocol can't carry",
+    'non-ascii': "the token holds a non-ASCII character, which a WebSocket subprotocol can't carry",
+    punctuation: "the token holds punctuation that is not allowed (such as / = , ; : \" or brackets), which a WebSocket subprotocol can't carry",
+  };
+  const issue = relayTokenIssue(token);
+  return issue === undefined ? undefined : words[issue];
 }
 
 /**
@@ -234,7 +234,7 @@ function tryRelay(relay: RelayEndpoint, name: string, timeoutMs: number): Promis
           res.resume();
           req.destroy();
           const retry = res.headers['retry-after'];
-          const reason = res.headers['x-md-runbook-reason'];
+          const reason = res.headers[RELAY_REASON_HEADER];
           fail(new Error(refusal(status, name, typeof retry === 'string' && /^\d{1,6}$/.test(retry) ? retry : undefined, typeof reason === 'string' ? reason : undefined)));
         });
         ws.on('error', (e: NodeJS.ErrnoException) => fail(new Error(/handshake has timed out/i.test(e.message) ? timedOut().message : (e.code ?? e.message))));

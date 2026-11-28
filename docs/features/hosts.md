@@ -108,6 +108,8 @@ What the errors mean:
 - With two relays, the next one is tried on a network error, a timeout or a refusal. If both
   fail, the error names each one's reason.
 - Once SSH has started, nothing is retried.
+- The app reaches such hosts too (0.38): **Relays** and a host's **Through a relay**
+  ([the app](../app.md#through-a-relay-an-ops-host-that-only-dials-out)).
 
 ## Keys
 

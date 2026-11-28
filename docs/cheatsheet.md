@@ -48,7 +48,7 @@ listed in **⋯ More** by the same groups, with a search field (Ctrl/⌘+K in a 
 | **Session…**, **Restart Session**, **Stop Session** | Run ▾ | The session got into a bad state (wrong folder, a stuck login): start again from a clean shell without closing the runbook. | ⋯ More → Restart Session |
 | **Hosts…** | Run ▾, Command Palette | Say which servers cells can run on over SSH: add (or take from `~/.ssh/config`), edit, remove, forget a host key, copy md-runbook's public key. A block with `host=NAME` then runs on that host ([remote hosts](features/hosts.md)). | Hosts & settings |
 | **Key Certificate…** | Run ▾, Hosts…, Command Palette | Your hosts trust your company's SSH CA: attach the certificate it issued for md-runbook's key. See its users and expiry; it warns before it expires ([certificates](features/hosts.md#certificates)). | Hosts & settings → This app's SSH key → Certificate |
-| **Set Relay Token…**, **Clear Relay Token…** | Run ▾, Hosts…, Command Palette | An ops host that only dials out to your relay: keep the relay's client token in secret storage, or remove it ([through a relay](features/hosts.md#through-a-relay)). | not yet: the browser's **Relay** (Hosts) reaches hosts with a port, not hosts that dial out |
+| **Set Relay Token…**, **Clear Relay Token…** | Run ▾, Hosts…, Command Palette | An ops host that only dials out to your relay: keep the relay's client token in secret storage, or remove it ([through a relay](features/hosts.md#through-a-relay)). | Hosts & settings → **Relays** (address and token, up to 2), and a host's **Through a relay** |
 | **Run on a Group…** | a cell's ⋯, Run ▾ | The same check on every server of a customer or site: one after the other, a section per host in the output. Hosts whose key isn't trusted yet are skipped. | a cell's ⋯ |
 | **Practice on a Host…** | Run ▾ (the status bar's **Practice on NAME** changes or stops it) | A drill or training: every cell runs on a practice server, whatever `host=` says (also `practice: NAME` in the front matter, asked first). | ⋯ More → Run |
 | **Open Transcript** | Run ▾ | Follow a run as it happens, or find one you never saved: every run of a cell is appended to `.md-runbook/<runbook>.transcript.log` next to the runbook (command, output, exit, time; redacted). It opens beside the runbook and grows with each run. | — |
@@ -151,7 +151,7 @@ values are redacted from the output.
 | **Trust and run** | shown on the first connection | Check the server's fingerprint before anything is sent. If a known server's key changes, the app stops and tells you. |
 | **Forget the trusted host key** | Hosts & settings → a host | The server was reinstalled and has a new key on purpose. |
 | **This app's SSH key → Copy** | Hosts | Put the app's public key into `~/.ssh/authorized_keys` on each server. On phones the private key stays in secure hardware. |
-| **Relay** address and token | Hosts (browser only) | The browser can't open SSH connections itself: it goes through your relay. |
+| **Relays**: address and token | Hosts & settings | The browser can't open SSH connections itself: it goes through your relay. An ops host that only dials out: any device, with the host's **Through a relay**. |
 | **Share Runbook** | ⋯ More → Share | Hand the .md with its outputs to VS Code or a colleague (mail, Files, AirDrop, Slack). |
 | **Remove** a runbook | start screen | Take a runbook off the app (it asks if it has unsaved changes). |
 

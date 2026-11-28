@@ -700,13 +700,16 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
   /** The runbook's `shell:`, and what approvals made here are bound to (its id, and zsh when it says so). */
   const shells = runbook ? parseFrontMatter(runbook.text)?.shell : undefined;
   const approvalId = runbook ? approvalScope(runbook.id, shells) : '';
+  // The host runs go to (a host behind a relay needs a relay with a token, on the phones too).
+  const readyHost = practiceHost ?? host;
   useEffect(() => {
     let live = true;
-    void transportReady().then((why) => live && setTransportIssue(why));
+    void transportReady(readyHost).then((why) => live && setTransportIssue(why));
     return () => {
       live = false;
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readyHost?.id, readyHost?.via]);
 
   // Task boxes: box k on screen is the k-th task item of the file. If the renderer and the file
   // scan ever disagree on the count, the boxes stay read-only rather than tick the wrong line.

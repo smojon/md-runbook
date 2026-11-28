@@ -327,7 +327,8 @@ A browser can't open SSH connections, so the web app goes through a small relay 
 yourself ([apps/relay](../apps/relay/README.md)). SSH still runs in the browser: the relay only
 sees encrypted traffic. It only connects to the servers on its list.
 
-**Hosts & settings → Relay (web)** holds the relay's address and token.
+**Hosts & settings → Relays** holds the relay's address and token. The web app reaches every
+host through the first relay.
 
 - **This server's relay:** a proxy or tunnel may send `/v1/` to the relay, next to the web app.
   When the web app's own address answers `/v1/server-info` as a relay, the address is filled in.
@@ -341,21 +342,24 @@ sees encrypted traffic. It only connects to the servers on its list.
 To use the web app in a phone's browser (through a tunnel, for example) without typing the token
 there:
 
-1. **On the laptop**, open Hosts & settings → Relay → **Pair a device**. It shows a QR code with
-   the relay's address and token.
-   - **With the hosts and their trusted host keys** adds your hosts.
+1. **On the laptop**, open Hosts & settings → Relays → **Pair a device**. It shows a QR code with
+   the relays' addresses and tokens.
+   - **With the hosts and their trusted host keys** adds your hosts. On by default when a host
+     goes through a relay.
    - The code holds a secret: anyone who scans it can use your relay. Show it only to your own
      device.
    - The code hides itself after a minute (**Show again**).
    - **Copy pairing link** copies the same as a link, `https://<web app>/pair#mdrb-pair.v1.…`, to
      open on the phone instead.
-2. **On the phone**, open the web app at its public address. Then open Hosts & settings → Relay →
-   **Pair with another device**, and scan the code. Or open the pairing link.
+2. **On the phone**, open the md-runbook app, or the web app at its public address. Then open
+   Hosts & settings → Relays → **Pair with another device**, and scan the code. Or open the
+   pairing link.
 3. The phone asks **Set up the relay from this code?** (or **…from this link?**), and shows the
    relay and the hosts.
    - Hosts with a name it already has are left alone.
    - The hosts' keys are trusted only if you tick **Trust the host keys in this list**. Imported
      hosts lists work the same way.
+   - With a host behind a relay, that switch is on by default.
 4. The phone shows **This device's key**, with **Copy** and as a QR code: **Add this key to
    the server's authorized_keys**. The app can't put the key the browser made on a server you log
    in to without a password. So whoever looks after the server adds that line.
@@ -384,7 +388,11 @@ A hosts list (Share hosts) may name the relay's address (**With the relay's addr
 token.
 
 The pairing code is `mdrb-pair.v1.` followed by deflated JSON in base64url (as `rb=` links):
-`{"format":"md-runbook pair v1","relay":"wss://…","token":"…","hosts":[…],"signers":[…]}`.
+`{"format":"md-runbook pair v1","relay":"wss://…","token":"…","relays":[…],"hosts":[…],"signers":[…]}`.
+
+- `relays` (0.38): `[{"url":"wss://…","token":"…"}]`, every relay in order, sent with two.
+  `relay` and `token` are its first, for an older app.
+
 `hosts` is in the hosts list's format. `signers` is
 `[{"library":"https://…/runbooks/","fingerprints":["SHA256:…"]}]`, with at most 8 libraries, 32
 keys each; an app before 0.25.0 ignores it.
@@ -419,6 +427,52 @@ Addresses on the page's own address follow it. For example:
 
 On an `http` page with no `https` public address, QR codes keep the app's own
 `mdrunbook://open?…` links.
+
+## Through a relay: an ops host that only dials out
+
+An [ops host that only dials out](features/ops-outbound.md) has no port to reach:
+
+- Its connector keeps a connection to your [relay](../apps/relay/README.md) (pairing mode).
+- The app reaches the host through the relay, on iOS, Android and the web (0.38).
+- SSH runs end to end: the relay sees only encrypted traffic.
+- VS Code does the same ([Through a relay](features/hosts.md#through-a-relay)).
+
+1. **Hosts & settings → Relays**: the relay's address and client token. **Add a second relay**
+   adds one more, tried when the first fails before SSH starts.
+2. The host: turn on **Through a relay** and give its **Name at the relay**.
+3. **Compare the fingerprint before you trust it** on the first run, or pair (below). A relay in
+   the wrong hands could pose as the host at a first connection.
+
+- **Name at the relay:** `a-z`, `0-9` and `-`, up to 63.
+- **Host name and port** still name the trusted host key. Turning **Through a relay** on or off
+  keeps it. A different server behind the relay shows a changed key, and nothing is sent.
+- **Tokens** are kept in the phone's Keychain or Keystore (on the web, in the browser's storage),
+  one per relay. A connector's token (`mdrbc-…`) is refused, as is one under 24 characters.
+- **Not set up yet:** a runbook says **This host goes through a relay; none is set up yet** (or
+  that no token is saved), with **Set up the relay**.
+- **Pairing** (Relays → **Pair a device**) hands on every relay. With a host behind a relay,
+  **With the hosts and their trusted host keys** is on by default. The other device then trusts
+  those keys by default too: they come from your own device.
+- **Shared hosts lists** carry the host's name at the relay. An app before 0.38 ignores it and
+  would try the host name directly: update the apps first.
+- **In a browser**, a refused connection has no status. The app names the likely causes: the
+  token, the name not allowed for it, or the host's connector down.
+
+What the errors mean (the same as in VS Code):
+
+| Error | What to do |
+| --- | --- |
+| `HTTP 401 (token refused…)` | The token is wrong or revoked: set it again. |
+| `HTTP 403 (token not allowed for NAME…)` | The token doesn't cover this name: ask the relay's operator. |
+| `HTTP 503 (ops host NAME not connected to this relay)` | The host's connector is down, or uses other relays. |
+| `HTTP 503 (ops host NAME is busy…)` | Its connector is at its session limit: try again later. |
+| `HTTP 504 (ops host NAME didn't answer)` | The connector didn't open the session within 10 s. |
+| `HTTP 429 (too many connections or failed tokens…)` | Wait, then try again. |
+| `no pairing mode there` | The relay is too old, or pairing mode is off there. |
+
+- With two relays, the next one is tried on a bad address or token, a network error, a timeout or
+  a refusal. If both fail, the error names each one's reason.
+- Once SSH has started, nothing is retried.
 
 ## Parameters, secrets and inputs
 

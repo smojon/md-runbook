@@ -139,7 +139,8 @@ Then pick one of two ways.
 
 - `cloudflared` opens a browser for the login.
 - VS Code and the command line use OpenSSH, so they take this config.
-- The md-runbook app on a phone has no ProxyCommand. Use the private network instead.
+- The md-runbook app on a phone has no ProxyCommand. Use the private network, or option B
+  (the app goes through the relay from 0.38).
 - Cloudflare's guide: [SSH with cloudflared](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/use-cases/ssh/ssh-cloudflared-authentication/).
 
 **A private network (computers and phones).**
@@ -193,7 +194,7 @@ Once everyone connects through the vendor:
   port-forward passes.
 - OpenSSH asks about the host key of `[localhost]:2222`. Compare it with the fingerprint in the
   log: `kubectl -n md-runbook-ops logs deployment/md-runbook-ops | grep 'host key'`.
-- The port-forward works from computers only, not from the phone app.
+- The port-forward works from computers only, not from the phone app. The app can use the relay.
 - Don't keep a public port open as a fallback: it brings back what you closed.
 
 ## Through our own relay
@@ -307,7 +308,8 @@ ssh-keygen -lf host.pub                                # SHA256:… for VS Code
   `kubectl -n md-runbook-ops logs deployment/md-runbook-ops -c ops | grep 'host key'`.
 - With your own host key in the Secret `md-runbook-ops-hostkey`:
   `ssh-keygen -y -f ssh_host_ecdsa_key > host.pub`.
-- The phone app is to take the key with its pairing, once it goes through the relay.
+- The md-runbook app takes the key with its pairing (0.38): **Pair a device** on a device that
+  trusts it already.
 
 ### Clients
 
@@ -329,7 +331,9 @@ Host ops-prod
 - **Never set `StrictHostKeyChecking no`.** A relay in the wrong hands could pose as your host.
 - **VS Code** goes through the relay too: `mdRunbook.relays` and a host's `relay`
   ([Through a relay](hosts.md#through-a-relay)). Compare the fingerprint before **Trust**.
-- **The phone app** doesn't go through the relay yet: planned for 0.38.
+- **The md-runbook app** reaches it too (0.38), on phones and the web: **Relays** and a host's
+  **Through a relay** ([the app](../app.md#through-a-relay-an-ops-host-that-only-dials-out)).
+  Compare the fingerprint before you trust it, or pair.
 
 ### Revoke and rotate tokens
 

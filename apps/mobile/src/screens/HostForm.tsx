@@ -1,5 +1,5 @@
 import { Stack, router } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { hostKeyId } from '@md-runbook/ssh';
 import { Host, HostInput, addHost, getHost, pinHostKey, removeHost, updateHost, validateHost } from '../hosts/store';
@@ -7,8 +7,10 @@ import { fingerprint } from '../ssh/fingerprint';
 import { InstallOutcome, installAppKey } from '../ssh/installAppKey';
 import { t } from '../i18n';
 import { disconnect } from '../ssh/connections';
+import { getRelayEndpoints } from '../ssh/relaySettings';
 import { mono, themedStyles, usePalette } from '../theme';
 import { Points } from '../ui/Points';
+import { Toggle } from '../ui/Toggle';
 
 /** Add (`id` undefined) or edit a host. */
 export function HostForm({ id }: { id: string | undefined }) {
@@ -21,8 +23,27 @@ export function HostForm({ id }: { id: string | undefined }) {
   const [group, setGroup] = useState(existing?.group ?? '');
   const [trusted, setTrusted] = useState(existing?.hostKey !== undefined);
   const [errors, setErrors] = useState<string[]>([]);
+  /** Through the relays, by its name there (an ops host that only dials out). */
+  const [viaRelay, setViaRelay] = useState(existing?.via === 'relay');
+  const [relayName, setRelayName] = useState(existing?.relayName ?? '');
+  /** Whether a relay with a token is set up (null while it is read). */
+  const [haveRelay, setHaveRelay] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    void getRelayEndpoints().then((r) => live && setHaveRelay(r.length > 0));
+    return () => {
+      live = false;
+    };
+  }, []);
 
-  const input = (): HostInput => ({ name, hostname, port: /^\d+$/.test(port.trim()) ? Number(port.trim()) : NaN, username, group });
+  const input = (): HostInput => ({
+    name,
+    hostname,
+    port: /^\d+$/.test(port.trim()) ? Number(port.trim()) : NaN,
+    username,
+    group,
+    ...(viaRelay ? { via: 'relay' as const, relayName } : {}),
+  });
   const save = (): void => {
     const problems = validateHost(input(), t.hostErrors);
     setErrors(problems);
@@ -72,6 +93,29 @@ export function HostForm({ id }: { id: string | undefined }) {
           placeholder={t.hostUsernamePlaceholder}
         />
         <Field testID="host-group" label={t.hostGroup} value={group} onChange={setGroup} placeholder={t.hostGroupPlaceholder} />
+        <View style={styles.switchRow}>
+          <View style={styles.grow}>
+            <Text style={styles.switchLabel}>{t.hostViaRelay}</Text>
+            <Points items={t.hostViaRelayPoints} textStyle={styles.meta} />
+          </View>
+          <Toggle testID="host-via-relay" accessibilityLabel={t.hostViaRelay} value={viaRelay} onValueChange={setViaRelay} />
+        </View>
+        {viaRelay ? (
+          <>
+            <Field
+              testID="host-relay-name"
+              label={t.hostRelayName}
+              value={relayName}
+              onChange={setRelayName}
+              placeholder={t.hostRelayNamePlaceholder}
+            />
+            {haveRelay === false ? (
+              <Text testID="host-relay-none" style={styles.error}>
+                {t.hostRelayNone}
+              </Text>
+            ) : null}
+          </>
+        ) : null}
         {errors.length > 0 ? (
           <View testID="host-errors" role="alert">
             {errors.map((e) => (
@@ -241,6 +285,9 @@ const useStyles = themedStyles((colors) => ({
     color: colors.text,
   },
   error: { fontSize: 13, color: colors.error, marginBottom: 6 },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
+  grow: { flex: 1 },
+  switchLabel: { fontSize: 15, color: colors.text, marginBottom: 2 },
   button: {
     alignSelf: 'flex-start',
     paddingVertical: 8,

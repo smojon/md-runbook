@@ -1,6 +1,7 @@
 /**
- * Host lists to hand on (a team's servers, a customer's): names, addresses, users, groups and,
- * when asked, the trusted host keys. Never a private key: the app's key stays on this phone; each
+ * Host lists to hand on (a team's servers, a customer's): names, addresses, users, groups, the
+ * name at the relay of a host that goes through one (`via`, `relayName`: an older app ignores
+ * them) and, when asked, the trusted host keys. Never a private key: the app's key stays on this phone; each
  * phone adds its own public key to the hosts. On the web, the relay's address may go with them,
  * never its token. As a file (hosts.json) or as a link
  * (`mdrunbook://hosts?h=…`, the list packed as in runbook links), which a QR code can carry.
@@ -25,6 +26,7 @@ export function sharedHosts(hosts: readonly Host[], withKeys: boolean): SharedHo
     port: h.port,
     username: h.username,
     ...(h.group ? { group: h.group } : {}),
+    ...(h.via === 'relay' ? { via: 'relay' as const, relayName: h.relayName ?? '' } : {}),
     ...(withKeys && h.hostKey ? { hostKey: h.hostKey } : {}),
   }));
 }
@@ -53,8 +55,11 @@ export function readHostList(list: readonly unknown[]): { hosts: SharedHost[] } 
       port: typeof x.port === 'number' ? x.port : NaN,
       username: String(x.username ?? ''),
       ...(typeof x.group === 'string' && x.group ? { group: x.group } : {}),
+      ...(x.via === 'relay' ? { via: 'relay' as const, relayName: String(x.relayName ?? '') } : {}),
       ...(typeof x.hostKey === 'string' && /^[\w-]+ [A-Za-z0-9+/=]+$/.test(x.hostKey) ? { hostKey: x.hostKey } : {}),
     };
+    // Another way to reach it (a newer app's) is not taken as a direct address.
+    if (x.via !== undefined && x.via !== 'relay') return { error: t.hostsBadEntry(host.name || '?') };
     if (validateHost(host, t.hostErrors).length > 0) return { error: t.hostsBadEntry(host.name || '?') };
     hosts.push(host);
   }

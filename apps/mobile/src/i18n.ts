@@ -377,6 +377,16 @@ const en = {
   hostUsernamePlaceholder: 'deploy',
   hostGroup: 'Group (optional)',
   hostGroupPlaceholder: 'a customer, a site, a team',
+  // A host behind a relay (an ops host that only dials out): ssh/relayConnect.ts
+  hostViaRelay: 'Through a relay',
+  hostViaRelayPoints: [
+    'For an ops host that only dials out: it connects through your relays (Relays, below the hosts).',
+    'Host name and port still name its trusted host key.',
+  ],
+  hostRelayName: 'Name at the relay',
+  hostRelayNamePlaceholder: 'prod-eu',
+  hostRelayNone: 'No relay with a token yet: add one under Relays.',
+  hostViaRelayMeta: (name: string) => `through a relay as ${name}`,
   allHosts: 'All',
   hostsShareTitle: 'Share hosts',
   hostsSharePoints: [
@@ -424,6 +434,7 @@ const en = {
     hostnameMissing: 'Enter the host name or IP address (no spaces).',
     portInvalid: 'The port must be a number from 1 to 65535.',
     usernameMissing: 'Enter the user to log in as (no spaces).',
+    relayNameInvalid: 'Enter its name at the relay: a-z, 0-9 and -, up to 63 characters.',
   },
 
   // The app's key
@@ -537,16 +548,78 @@ const en = {
   copy: 'Copy',
   copied: 'Copied',
 
-  // Relay (web)
-  relayTitle: 'Relay (web)',
-  relayHelp: 'A browser cannot open SSH connections itself: the web app goes through your relay, which only sees encrypted traffic.',
+  // Relays (ssh/relaySettings.ts): the web's way to every host, everyone's to an ops host that only dials out
+  relayTitle: 'Relays',
+  relayPointsWeb: [
+    'A browser can’t open SSH connections: the web app reaches every host through the first relay.',
+    'Hosts set to go through a relay use both, in order.',
+    'The relay only sees encrypted traffic.',
+  ],
+  relayPointsPhone: [
+    'For an ops host that only dials out: hosts set to go through a relay use these, in order.',
+    'Other hosts connect directly.',
+    'The relay only sees encrypted traffic.',
+  ],
   relayUrl: 'Relay address',
+  relayUrlN: (n: number) => (n === 1 ? 'Relay address' : `Relay ${n} address`),
+  relayTokenN: (n: number) => (n === 1 ? 'Relay token' : `Relay ${n} token`),
   relayUrlPlaceholder: 'wss://relay.example.net',
   relayToken: 'Relay token',
   relaySaved: 'Relay saved',
-  relayTokenInvalid: (ch: string) =>
-    `A browser can’t send a token with ${ch === ' ' ? 'a space' : `“${ch}”`}. Use letters and digits (openssl rand -hex 32), on the relay and here.`,
+  relayAddSecond: 'Add a second relay',
+  relaySecondHelp: 'Tried when the first one fails before SSH starts.',
+  relayRemoveSecond: 'Remove the second relay',
+  /** A token the relay won't take (relayRules.relayTokenIssue): never shows the token or a character of it. */
+  relayTokenIssue: {
+    empty: 'Enter the relay’s token.',
+    connector: 'This is a connector’s token (mdrbc-…). Use the client token the relay’s operator gave you.',
+    short: 'Too short: the relay takes tokens of 24 characters or more.',
+    space: 'A token can’t hold a space: copy it again.',
+    control: 'A token can’t hold a control character: copy it again.',
+    'non-ascii': 'Letters, digits and !#$%&’*+-.^_`|~ only (openssl rand -hex 32).',
+    punctuation: 'Letters, digits and !#$%&’*+-.^_`|~ only: no / = , ; or brackets (openssl rand -hex 32).',
+  },
   relayNotConfigured: 'In the browser, cells run through a relay; none is set up yet.',
+  /** transportReady for a host behind a relay. */
+  relayHostNoRelay: 'This host goes through a relay; none is set up yet.',
+  relayHostNoToken: 'This host goes through a relay; no relay token is saved yet.',
+  /** A relay that couldn't connect to a host behind it (ssh/relayConnect.ts): `relay` is its address. */
+  relayFailure: (relay: string, why: string) => `Relay ${relay}: ${why}`,
+  relayFailures: (lines: readonly string[]) => (lines.length === 1 ? (lines[0] ?? '') : `No relay could connect. ${lines.join(' · ')}`),
+  /** A relay whose address isn't one, named by its place, never by what was typed. */
+  relayNumber: (n: number) => `${n}`,
+  relayNoName: 'the host’s name at the relay is missing or not one (a-z, 0-9 and -, up to 63)',
+  relayInfo: {
+    unreachable: 'did not answer (address, network, or this app’s origin not allowed)',
+    'not-relay': 'not an md-runbook relay',
+    old: 'older than this app: update the relay',
+    new: 'newer than this app: update the app',
+    'no-pairing': 'no pairing mode there (no pair.v1 in its server-info)',
+  },
+  relayTimedOut: (seconds: number) => `timed out after ${seconds} s`,
+  relayWrongProtocol: 'it chose another protocol than mdrb-relay.v1',
+  relayClosed: 'refused or dropped the connection',
+  /** A browser hears no status from a refused WebSocket: the likely causes. */
+  relayRefusedWeb: (name: string) =>
+    `refused ${name} (a browser doesn’t say why): token refused, ${name} not allowed for it, or its connector down`,
+  relayRefusal: {
+    400: 'the relay could not use the request',
+    401: 'token refused: set it again',
+    403: (name: string) => `token not allowed for ${name} (or this app’s origin not allowed)`,
+    404: 'no pairing mode there',
+    429: (retryAfter: string | undefined) =>
+      `too many connections or failed tokens at the relay${retryAfter ? `: retry after ${retryAfter} s` : ': wait, then try again'}`,
+    504: (name: string) => `ops host ${name} didn’t answer`,
+  },
+  /** A 503's x-md-runbook-reason word; none (an older relay) and no-connector say the same. */
+  relayUnavailable: {
+    'no-connector': (name: string) => `ops host ${name} not connected to this relay`,
+    busy: (name: string) => `ops host ${name} is busy (its connector is at its session limit)`,
+    sshd: (name: string) => `ops host ${name}: its connector can’t reach sshd`,
+    'connector-gone': (name: string) => `ops host ${name}: its connector went away`,
+    refused: (name: string) => `ops host ${name}: its connector refused the session`,
+    stopping: () => 'the relay is stopping (a restart or an update): try again shortly',
+  },
   setUpRelay: 'Set up the relay',
   relayRefused: (url: string) => `The relay at ${url} refused the connection (address, token or target not allowed).`,
   relayUnreachable: (url: string) => `The relay at ${url} did not answer (address, network, or the page's origin not allowed).`,
@@ -1457,11 +1530,12 @@ const en = {
   },
   pairDevice: 'Pair a device',
   pairDevicePoints: [
-    'Sets up this relay in another device’s web app, such as your phone’s browser.',
-    'On that device, open this web app’s public address.',
-    'There, tap Hosts & settings → Relay → Pair with another device, and scan this code.',
+    'Sets up these relays on another device: the md-runbook app, or this web app in its browser.',
+    'In a browser there, open this web app’s public address first.',
+    'There, tap Hosts & settings → Relays → Pair with another device, and scan this code.',
   ],
   pairWithHosts: 'With the hosts and their trusted host keys',
+  pairWithHostsRelay: 'On for hosts behind a relay: their keys spare the other device an unchecked first connection.',
   pairWithSigners: (n: number) =>
     n === 1
       ? 'With the signers this device trusts for 1 library, to compare'
@@ -1484,13 +1558,15 @@ const en = {
   pairLarge: (n: number) => `A large code (${n} × ${n}): if it doesn’t scan, leave out the hosts or use Copy pairing link.`,
   pairTooLarge: 'Too much for one code: leave out the hosts, or use Copy pairing link.',
   pairWithDevice: 'Pair with another device',
-  pairWithDeviceHelp: 'Scan the code another device shows under Relay → Pair a device to set up its relay here.',
+  pairWithDeviceHelp: 'Scan the code another device shows under Relays → Pair a device to set up its relays here.',
   pairNoCamera: 'No camera here (https pages only). On the other device, tap Copy pairing link, then open that link here.',
   pairTitle: 'Pair with another device',
   pairAskLink: 'Set up the relay from this link?',
   pairAskCode: 'Set up the relay from this code?',
-  pairBody: (relay: string) => `The relay at ${relay} and its token are saved in this browser; cells then run through it.`,
+  pairBody: (relay: string) => `The relay at ${relay} and its token are saved on this device; cells then run through it.`,
+  pairBodyRelays: (relays: readonly string[]) => `The relays at ${relays.join(' and ')} and their tokens are saved on this device.`,
   pairReplaces: (url: string) => `This replaces the relay set up here (${url}).`,
+  pairTrustRelayKeys: 'On for hosts behind a relay: a relay could pose as the host at a first connection.',
   pairSigners: (n: number) =>
     (n === 1 ? 'Also the signers your other device trusts for 1 library' : `Also the signers your other device trusts for ${n} libraries`) +
     ': only to compare, never trusted by themselves.',

@@ -14,8 +14,8 @@ This is "option B" of [outbound-only ops hosts](../features/ops-outbound.md): no
   in one process. Either or both.
 - **Connector** (`md-runbook-relay-connect`, Go): keeps a control WebSocket open to each relay.
   Per session it dials sshd, then opens one data WebSocket.
-- **Clients**: `md-runbook relay-connect` (an ssh `ProxyCommand`) and the VS Code extension. The
-  phone and web app: planned (0.38).
+- **Clients**: `md-runbook relay-connect` (an ssh `ProxyCommand`), the VS Code extension, and
+  the app on phones and the web (0.38).
 
 ## Wire protocol
 
@@ -213,7 +213,7 @@ New risks, and what limits them:
 
 | Risk | Mitigation |
 |---|---|
-| The relay is compromised. | It sees ciphertext and metadata only. It can deny service, or offer a new host key: clients pin keys. Two relays; break-glass with `kubectl port-forward`. The operator hands out the host key with the client token: a `known_hosts` line for ssh, the fingerprint for VS Code's Trust. The app is to take it with pairing (planned). |
+| The relay is compromised. | It sees ciphertext and metadata only. It can deny service, or offer a new host key: clients pin keys. Two relays; break-glass with `kubectl port-forward`. The operator hands out the host key with the client token: a `known_hosts` line for ssh, the fingerprint for VS Code's Trust. The app takes it with pairing (0.38). |
 | A connector token is stolen. | It serves one name, on one relay (a token per relay). Sessions go to the oldest connector. Alert on `connector-duplicate` and `connector-refused-limit` in the relay logs. A CIDR pin on every connector line; revoke its line in the relay's file (a restart of that relay). |
 | A client token is stolen. | It reaches sshd's pre-auth surface, nothing more. Scoped names, caps, lockout, 127.x penalties. An SSH key is still required. |
 | Denial of service on the relay. | Two relays; port-forward; a manual, IP-restricted Service. |
@@ -221,7 +221,7 @@ New risks, and what limits them:
 | Replay. | TLS only. Ids are random, 128 bits, single-use, valid 10 s, bound to name and token. |
 | One source address locks all out. | The 127.x source spreading. |
 | Anyone on the cluster's egress address locks its connector out on purpose: about ten times `RELAY_MAX_FAILURES` bad guesses a window. | Break-glass: `kubectl port-forward`. Alert on `connector-ceiling`. |
-| Trust on first use. | Today: the operator hands out the host key with the token, and users compare it before `yes` or Trust. Planned: host keys in the app's pairing. Never `StrictHostKeyChecking no`. |
+| Trust on first use. | Today: the operator hands out the host key with the token, and users compare it before `yes` or Trust. The app: host keys in its pairing (0.38). Never `StrictHostKeyChecking no`. |
 | The egress rule to IP:443. | Fixed addresses, documented. It is a small exfiltration path for the ops container too. |
 | A forged client address. | Parsed as an IP address, logged only. |
 | Malformed frames. | Size caps; fuzzing on the Go side. |

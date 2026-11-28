@@ -1,13 +1,16 @@
 /**
  * Pairing (pairing/payload.ts), both sides:
  *
- * - PairDeviceCard, Hosts & settings → Relay → Pair a device (the laptop): a QR code with the
- *   relay's address and token, and the hosts with their host keys when ticked. It says the code
+ * - PairDeviceCard, Hosts & settings → Relays → Pair a device (the laptop): a QR code with the
+ *   relays' addresses and tokens, and the hosts with their host keys when ticked (by default when
+ *   a host goes through a relay: its key spares the other device an unchecked first connection,
+ *   where a relay in the wrong hands could pose as the host). It says the code
  *   holds a secret and hides itself after a minute (Show again). Copy pairing link copies the
  *   same as a link with the payload in its fragment.
- * - PairScreen, /pair (the phone's browser): a scanned code, or a pairing link opened. It asks
- *   first; then saves the relay, adds the hosts (their keys trusted only when ticked, as Import
- *   hosts does) and shows this device's public key for the servers' authorized_keys.
+ * - PairScreen, /pair (the phone's app or browser): a scanned code, or a pairing link opened. It
+ *   asks first; then saves the relays, adds the hosts (their keys trusted only when ticked, as
+ *   Import hosts does: ticked by default for hosts behind a relay) and shows this device's public
+ *   key for the servers' authorized_keys.
  */
 import { qrMatrix } from '@md-runbook/core/qr';
 import * as Clipboard from 'expo-clipboard';
@@ -25,7 +28,7 @@ import { usePublicUrlSetting } from '../settings/store';
 import { useRuntimeConfig } from '../settings/runtimeConfig';
 import { loadTrustedSigners, useTrustedSigners } from '../signing/trust';
 import { InsecurePageError, appPublicKeyLine } from '../ssh/appKey';
-import { RelaySettings, getRelaySettings, setRelaySettings } from '../ssh/relaySettings';
+import { RelaySettings, getRelayEndpoints, getRelaySettings, setRelayList } from '../ssh/relaySettings';
 import type { WebKeyBlocker } from '../ssh/webKey';
 import { mono, themedStyles } from '../theme';
 import { InsecurePageNotice } from '../ui/InsecurePageNotice';
@@ -53,16 +56,18 @@ export function PairDeviceCard({ onClose }: { onClose(): void }) {
   useRuntimeConfig();
   // The public address (setting or container) names the libraries in the code: re-render when it changes.
   usePublicUrlSetting();
-  /** null while it is read. */
-  const [relay, setRelay] = useState<RelaySettings | undefined | null>(null);
+  /** The relays that can be used, in order; null while they are read. */
+  const [relays, setRelays] = useState<RelaySettings[] | null>(null);
   useEffect(() => {
     let live = true;
-    void getRelaySettings().then((s) => live && setRelay(s));
+    void getRelayEndpoints().then((s) => live && setRelays(s));
     return () => {
       live = false;
     };
   }, []);
-  const [withHosts, setWithHosts] = useState(false);
+  const relay = relays === null ? null : relays[0];
+  const relayHosts = hosts.some((h) => h.via === 'relay');
+  const [withHosts, setWithHosts] = useState(relayHosts);
   // What this device trusts per library, for the other one to compare with (never to trust).
   const trusted = useTrustedSigners();
   useEffect(() => {
@@ -84,15 +89,16 @@ export function PairDeviceCard({ onClose }: { onClose(): void }) {
   const signerHints = useMemo(() => hintsFrom(trusted), [trusted, publicAddress]); // eslint-disable-line react-hooks/exhaustive-deps
   const payload = useMemo(
     () =>
-      relay
+      relay && relays
         ? encodePairing({
             relay: toPublicRelayUrl(relay.url),
             token: relay.token,
+            ...(relays.length > 1 ? { relays: relays.map((r) => ({ url: toPublicRelayUrl(r.url), token: r.token })) } : {}),
             ...(withHosts ? { hosts: sharedHosts(hosts, true) } : {}),
             ...(withSigners && signerHints.length > 0 ? { signers: signerHints } : {}),
           })
         : undefined,
-    [relay, withHosts, hosts, withSigners, signerHints],
+    [relay, relays, withHosts, hosts, withSigners, signerHints],
   );
   const matrix = useMemo(() => (payload && !hidden ? qrMatrix(payload) : undefined), [payload, hidden]);
   const copyLink = async (): Promise<void> => {
@@ -125,7 +131,10 @@ export function PairDeviceCard({ onClose }: { onClose(): void }) {
           ) : null}
           {hosts.length > 0 ? (
             <View style={styles.switchRow}>
-              <Text style={[styles.label, styles.grow]}>{t.pairWithHosts}</Text>
+              <View style={styles.grow}>
+                <Text style={styles.label}>{t.pairWithHosts}</Text>
+                {relayHosts ? <Text style={styles.help}>{t.pairWithHostsRelay}</Text> : null}
+              </View>
               <Toggle testID="pair-with-hosts" accessibilityLabel={t.pairWithHosts} value={withHosts} onValueChange={setWithHosts} />
             </View>
           ) : null}
@@ -306,12 +315,14 @@ export function PairScreen() {
   const hosts = pairing?.hosts ?? [];
   const fresh = hosts.filter((h) => !have.has(h.name.toLowerCase()));
   const [addHosts, setAddHosts] = useState(true);
-  const [trustKeys, setTrustKeys] = useState(false);
+  // Hosts behind a relay: their keys from your own device beat an unchecked first connection.
+  const relayKeys = fresh.some((h) => h.via === 'relay' && h.hostKey);
+  const [trustKeys, setTrustKeys] = useState(relayKeys);
   const [answer, setAnswer] = useState<{ kind: 'done'; added: number; skipped: number } | { kind: 'declined' } | undefined>();
 
   const apply = async (): Promise<void> => {
     if (!pairing) return;
-    await setRelaySettings({ url: pairing.relay, token: pairing.token });
+    await setRelayList(pairing.relays ?? [{ url: pairing.relay, token: pairing.token }]);
     // Kept to compare with, never trusted (pairing/signerHints.ts).
     if (pairing.signers && pairing.signers.length > 0) rememberSignerHints(pairing.signers);
     const imported = addHosts && hosts.length > 0 ? importHosts(hosts, trustKeys) : { added: [], skipped: [] };
@@ -332,7 +343,9 @@ export function PairScreen() {
       ) : pairing && !answer ? (
         <View testID="pair-ask" style={styles.card}>
           <Text style={styles.title}>{pending.source === 'link' ? t.pairAskLink : t.pairAskCode}</Text>
-          <Text style={styles.help}>{t.pairBody(pairing.relay)}</Text>
+          <Text style={styles.help}>
+            {pairing.relays && pairing.relays.length > 1 ? t.pairBodyRelays(pairing.relays.map((r) => r.url)) : t.pairBody(pairing.relay)}
+          </Text>
           {current && current !== pairing.relay ? <Text style={styles.warning}>{t.pairReplaces(current)}</Text> : null}
           {pairing.signers && pairing.signers.length > 0 ? (
             <Text testID="pair-signers" style={styles.help}>
@@ -345,6 +358,7 @@ export function PairScreen() {
                 {hosts.map((h) => (
                   <Text key={h.name} style={have.has(h.name.toLowerCase()) ? styles.help : styles.item}>
                     {`${h.group ? `${h.group} · ` : ''}${h.name}: ${h.username}@${h.hostname}${h.port === 22 ? '' : `:${h.port}`}`}
+                    {h.via === 'relay' ? ` · ${t.hostViaRelayMeta(h.relayName ?? '')}` : ''}
                     {have.has(h.name.toLowerCase()) ? ` (${t.hostsAlreadyHave})` : ''}
                   </Text>
                 ))}
@@ -364,7 +378,10 @@ export function PairScreen() {
                 <View style={styles.switchRow}>
                   <View style={styles.grow}>
                     <Text style={styles.label}>{t.hostsTrustKeys}</Text>
-                    <Points items={t.hostsTrustKeysPoints} textStyle={styles.help} />
+                    <Points
+                      items={relayKeys ? [...t.hostsTrustKeysPoints, t.pairTrustRelayKeys] : t.hostsTrustKeysPoints}
+                      textStyle={styles.help}
+                    />
                   </View>
                   <Toggle testID="pair-trust-keys" accessibilityLabel={t.hostsTrustKeys} value={trustKeys} onValueChange={setTrustKeys} />
                 </View>
