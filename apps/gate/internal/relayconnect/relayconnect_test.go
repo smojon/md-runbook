@@ -741,8 +741,12 @@ func TestBadOffers(t *testing.T) {
 	offer(t, ctl, newID()+"A", "203.0.113.5") // 23 characters
 	ctl.WriteMessage(wsclient.OpText, []byte(`{"t":"future-thing","more":[1]}`))
 	ctl.WriteMessage(wsclient.OpText, []byte(`{"t":"hello","ping":"soon"}`))
-	h.log.waitEvent(t, "relay-message-ignored", 2)
-	if ev := h.log.events("relay-session-refused"); len(ev) != 3 || ev[0]["why"] != "bad session id" {
+	h.log.waitEvent(t, "relay-message-ignored", 1)
+	// One line per kind and minute (the relay chooses how many it sends).
+	if ev := h.log.events("relay-session-refused"); len(ev) != 1 || ev[0]["why"] != "bad session id" {
+		t.Fatalf("%v", ev)
+	}
+	if ev := h.log.events("relay-message-ignored"); len(ev) != 1 {
 		t.Fatalf("%v", ev)
 	}
 	// Not a message (no JSON object with a string t), or binary: close 1008, then reconnect.

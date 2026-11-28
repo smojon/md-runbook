@@ -59,9 +59,8 @@ func (r *Runner) session(ctx context.Context, base string, ctl *wsclient.Conn, t
 		kv = append(kv, "client_dropped", "not an IP address")
 	}
 	r.log.event("relay-session", kv...)
-	file := r.writeSessionFile(sshd.LocalAddr(), base, client, short)
-	if file != "" {
-		defer os.Remove(file)
+	if file := r.writeSessionFile(sshd.LocalAddr(), base, client, short); file != "" {
+		defer r.removeSessionFile(file)
 	}
 
 	started := time.Now()
@@ -193,17 +192,30 @@ wait:
 // sessionFileRE: what prepareSessionsDir may remove (ours, from an earlier run).
 var sessionFileRE = regexp.MustCompile(`^([0-9A-Fa-f.:]+_[0-9]{1,5}|\.tmp-.*)$`)
 
-// prepareSessionsDir makes the sessions directory, or turns the sessions files off (with a
-// warning) when it can't, and removes files an earlier run left: a port they name may be reused.
+// prepareSessionsDir makes the sessions directory, or turns the sessions files off (with one
+// warning) when it can't or can't write there (a read-only root file system without a volume
+// mounted on it), and removes files an earlier run left: a port they name may be reused. The
+// directory must be the connector's own: any .tmp-* file in it is removed.
 func (r *Runner) prepareSessionsDir() {
 	if r.sessionsDir == "" {
 		return
 	}
-	if err := os.MkdirAll(r.sessionsDir, 0o755); err != nil {
-		r.log.event("warning", "what", "sessions-dir", "why", err.Error()+"; the gate won't log relay clients")
+	off := func(err error) {
+		r.log.event("warning", "what", "sessions-dir", "why", err.Error()+
+			"; sessions files are off, so the gate won't log relay clients. Mount a writable volume (an emptyDir) on "+r.sessionsDir)
 		r.sessionsDir = ""
+	}
+	if err := os.MkdirAll(r.sessionsDir, 0o755); err != nil {
+		off(err)
 		return
 	}
+	probe, err := os.CreateTemp(r.sessionsDir, ".tmp-")
+	if err != nil {
+		off(err)
+		return
+	}
+	probe.Close()
+	os.Remove(probe.Name())
 	entries, err := os.ReadDir(r.sessionsDir)
 	if err != nil {
 		return
@@ -252,8 +264,31 @@ func (r *Runner) writeSessionFile(local net.Addr, relay, client, session string)
 		}
 	}
 	if err != nil {
-		r.log.event("warning", "what", "sessions-file", "why", err.Error())
+		r.log.limited("sessions-file", "warning", "what", "sessions-file", "why", err.Error())
 		return ""
 	}
+	r.filesMu.Lock()
+	if r.files == nil {
+		r.files = map[string]bool{}
+	}
+	r.files[path] = true
+	r.filesMu.Unlock()
 	return path
+}
+
+func (r *Runner) removeSessionFile(path string) {
+	r.filesMu.Lock()
+	delete(r.files, path)
+	r.filesMu.Unlock()
+	os.Remove(path)
+}
+
+// removeSessionFiles removes those of sessions still open (at shutdown, before the exit cuts them).
+func (r *Runner) removeSessionFiles() {
+	r.filesMu.Lock()
+	defer r.filesMu.Unlock()
+	for path := range r.files {
+		os.Remove(path)
+		delete(r.files, path)
+	}
 }

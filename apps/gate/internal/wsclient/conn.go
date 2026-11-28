@@ -48,7 +48,8 @@ type Conn struct {
 	wsem      chan struct{}
 	wbuf      []byte
 	werr      error
-	deadline  bool // a write deadline is set
+	broken    atomic.Bool // werr is set: the reader stops too
+	deadline  bool        // a write deadline is set
 	closeSent bool
 
 	pmu     sync.Mutex
@@ -154,6 +155,10 @@ func (c *Conn) readMessage() (Opcode, []byte, error) {
 		switch h.op {
 		case OpPing:
 			c.queuePong(p)
+			if c.broken.Load() {
+				// The pong (or another write) failed: the connection can't go on.
+				return 0, nil, fmt.Errorf("websocket: write failed: %w", c.writeErr())
+			}
 			continue
 		case OpPong:
 			continue
@@ -246,9 +251,19 @@ func (c *Conn) writeLocked(op Opcode, p []byte, timeout time.Duration) error {
 	if _, err := c.nc.Write(buf); err != nil {
 		// A write cut short leaves half a frame on the wire: nothing more can follow it.
 		c.werr = err
+		c.broken.Store(true)
 		return err
 	}
 	return nil
+}
+
+// writeErr is the failed write's error (once broken is set).
+func (c *Conn) writeErr() error {
+	if !c.lock(time.Second) {
+		return errors.New("a write is blocked")
+	}
+	defer c.unlock()
+	return c.werr
 }
 
 // WriteMessage sends a text or binary message as one frame. It blocks until the frame is
@@ -308,10 +323,21 @@ func (c *Conn) flushPong() {
 		c.pong, c.pongDue = nil, false
 		c.pmu.Unlock()
 		if due && !c.closeSent {
-			c.writeLocked(OpPong, p, c.writeTimeout)
+			c.writeLocked(OpPong, p, c.pongTimeout())
 		}
 		c.unlock()
 	}
+}
+
+// pongTimeout bounds a pong's write, which the reader may be the one doing. Without a write
+// timeout (a data socket: writes wait for the peer), the read idle bounds it: a peer that can't
+// take 131 bytes in that time is gone by the same rule, and the reader must get back to its
+// read deadline (else a vanished relay keeps the session until TCP gives up, or for ever).
+func (c *Conn) pongTimeout() time.Duration {
+	if c.writeTimeout > 0 {
+		return c.writeTimeout
+	}
+	return time.Duration(c.readIdle.Load())
 }
 
 // WriteClose starts (or answers) the closing handshake (§7.1.2): a close frame with code (0: no

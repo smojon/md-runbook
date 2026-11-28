@@ -17,6 +17,7 @@ local sshd, so the ops host needs no inbound port. Settings (environment):
   MDRB_RELAY_SPREAD_SOURCES  yes or no: one 127.x source per client (Linux; default yes)
   MDRB_RELAY_CA_FILE         a PEM CA to trust besides the system's (optional)
   MDRB_RELAY_SESSIONS_DIR    where the gate learns relay clients   (default /run/md-runbook-relay)
+                             The connector's own directory: its old files are removed at start.
 `
 
 // Main runs the connector until ctx ends: 0 then, 2 for wrong settings or arguments.

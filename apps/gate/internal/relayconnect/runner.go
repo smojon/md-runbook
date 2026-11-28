@@ -56,6 +56,9 @@ type Runner struct {
 	spread      bool
 	sessionsDir string
 	sessions    sync.WaitGroup
+
+	filesMu sync.Mutex
+	files   map[string]bool // the sessions files written and not yet removed
 }
 
 // NewRunner makes a runner that logs to w.
@@ -107,12 +110,18 @@ func (r *Runner) Run(ctx context.Context) {
 	loops.Wait()
 	done := make(chan struct{})
 	go func() { r.sessions.Wait(); close(done) }()
+	// A session's close takes up to about 2 s (1 s for its close frame, 1 s of grace); Kubernetes
+	// gives 30 s. Whatever is still open then is cut by the exit: its sessions files go here.
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(shutdownWait):
 	}
+	r.removeSessionFiles()
 	r.log.event("stop", "name", r.cfg.Name)
 }
+
+// shutdownWait: how long Run waits for its sessions to close after ctx ended.
+const shutdownWait = 5 * time.Second
 
 func yesNo(b bool) string {
 	if b {
@@ -167,7 +176,8 @@ func retryAfter(s string, now time.Time) (time.Duration, bool) {
 		return 0, false
 	}
 	if n, err := strconv.Atoi(s); err == nil && n >= 0 {
-		return time.Duration(n) * time.Second, true
+		// Clamped before the multiplication: a huge n would wrap round to a short wait.
+		return time.Duration(min(n, 86400)) * time.Second, true
 	}
 	if t, err := http.ParseTime(s); err == nil {
 		return t.Sub(now), true
@@ -214,19 +224,29 @@ type message struct {
 }
 
 // parseMessage: a JSON object with a string t, or not a message (the relay closes with 1008
-// for that, and so do we). Unknown t values are the caller's to ignore.
+// for that, and so do we). Unknown t values are the caller's to ignore. Fields are read by
+// their exact names (encoding/json's struct decoding would also take "T" or "ID").
 func parseMessage(data []byte) (message, bool) {
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(data, &raw) != nil || raw == nil {
 		return message{}, false
 	}
-	var t string
-	if rt := raw["t"]; len(rt) == 0 || rt[0] != '"' || json.Unmarshal(rt, &t) != nil {
+	m := message{}
+	if rt := raw["t"]; len(rt) == 0 || rt[0] != '"' || json.Unmarshal(rt, &m.T) != nil {
 		return message{}, false
 	}
-	var m message
-	if json.Unmarshal(data, &m) != nil {
-		return message{T: t, bad: true}, true
+	field := func(name string, dst any) {
+		if v, ok := raw[name]; ok && json.Unmarshal(v, dst) != nil {
+			m.bad = true
+		}
+	}
+	field("relay", &m.Relay)
+	field("ping", &m.Ping)
+	field("id", &m.ID)
+	field("client", &m.Client)
+	field("why", &m.Why)
+	if m.bad {
+		return message{T: m.T, bad: true}, true
 	}
 	return m, true
 }
@@ -317,7 +337,7 @@ func (r *Runner) control(ctx context.Context, base string) ending {
 			return end("not a message on the control socket", 0)
 		}
 		if m.bad {
-			r.log.event("relay-message-ignored", "relay", base, "t", m.T, "why", "fields of the wrong type")
+			r.log.limited("ignored", "relay-message-ignored", "relay", base, "t", m.T, "why", "fields of the wrong type")
 			continue
 		}
 		switch m.T {
@@ -333,7 +353,7 @@ func (r *Runner) control(ctx context.Context, base string) ending {
 		case "session":
 			r.offer(ctx, base, c, tok, m.ID, m.Client, ping)
 		default:
-			r.log.event("relay-message-ignored", "relay", base, "t", m.T)
+			r.log.limited("ignored", "relay-message-ignored", "relay", base, "t", m.T)
 		}
 	}
 }
@@ -341,7 +361,7 @@ func (r *Runner) control(ctx context.Context, base string) ending {
 // offer takes or refuses a session the relay offers.
 func (r *Runner) offer(ctx context.Context, base string, ctl *wsclient.Conn, tok, id, client string, ping time.Duration) {
 	if !idRE.MatchString(id) {
-		r.log.event("relay-session-refused", "relay", base, "why", "bad session id")
+		r.log.limited("bad-id", "relay-session-refused", "relay", base, "why", "bad session id")
 		return
 	}
 	select {
@@ -361,5 +381,5 @@ func (r *Runner) offer(ctx context.Context, base string, ctl *wsclient.Conn, tok
 func (r *Runner) refuse(ctl *wsclient.Conn, base, id, why, detail string) {
 	b, _ := json.Marshal(message{T: "refuse", ID: id, Why: why})
 	ctl.WriteMessage(wsclient.OpText, b)
-	r.log.event("relay-session-refused", "relay", base, "session", id[:8], "why", why, "detail", detail)
+	r.log.limited("refuse-"+why, "relay-session-refused", "relay", base, "session", id[:8], "why", why, "detail", detail)
 }

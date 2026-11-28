@@ -55,6 +55,8 @@ func AcceptKey(key string) string {
 	return base64.StdEncoding.EncodeToString(h[:])
 }
 
+var errTooLong = errors.New("websocket: handshake answer too long")
+
 // capReader stops a slow or endless handshake answer: at most left bytes until lifted.
 type capReader struct {
 	r      io.Reader
@@ -67,7 +69,7 @@ func (c *capReader) Read(p []byte) (int, error) {
 		return c.r.Read(p)
 	}
 	if c.left <= 0 {
-		return 0, errors.New("websocket: handshake answer too long")
+		return 0, errTooLong
 	}
 	if int64(len(p)) > c.left {
 		p = p[:c.left]
@@ -174,7 +176,13 @@ func Dial(ctx context.Context, rawURL string, o Options) (*Conn, error) {
 	br := bufio.NewReaderSize(cr, 4096)
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
-		return nil, err
+		// net/http quotes the line it can't read: that could be our own header (a token)
+		// echoed back. Only errors of our own or of the network are passed on.
+		var ne net.Error
+		if errors.Is(err, errTooLong) || errors.As(err, &ne) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, err
+		}
+		return nil, errors.New("websocket: the handshake answer is not HTTP that can be read")
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		return nil, &HandshakeError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
@@ -192,9 +200,18 @@ func Dial(ctx context.Context, rawURL string, o Options) (*Conn, error) {
 	if len(resp.Header.Values("Sec-WebSocket-Extensions")) > 0 {
 		return nil, errors.New("websocket: the server chose an extension; none was offered")
 	}
+	// The server's value is never quoted in an error: one that echoes the offered list would put
+	// the token (a subprotocol) in the log.
 	chosen := resp.Header.Values("Sec-WebSocket-Protocol")
-	if len(o.Protocols) > 0 && (len(chosen) != 1 || chosen[0] != o.Protocols[0]) {
-		return nil, fmt.Errorf("websocket: the server chose subprotocol %q, not %q", strings.Join(chosen, ", "), o.Protocols[0])
+	if len(o.Protocols) > 0 {
+		switch {
+		case len(chosen) == 0:
+			return nil, fmt.Errorf("websocket: the server chose no subprotocol, not %s", o.Protocols[0])
+		case len(chosen) > 1 || strings.Contains(chosen[0], ","):
+			return nil, fmt.Errorf("websocket: the server chose more than one subprotocol, not just %s", o.Protocols[0])
+		case chosen[0] != o.Protocols[0]:
+			return nil, fmt.Errorf("websocket: the server chose another subprotocol than %s", o.Protocols[0])
+		}
 	}
 	if len(o.Protocols) == 0 && len(chosen) > 0 {
 		return nil, errors.New("websocket: the server chose a subprotocol; none was offered")
