@@ -62,6 +62,10 @@ jobs:
           docker rm "$id"
           file "$RUNNER_TEMP/gate-in-image" | tee "$RUNNER_TEMP/gate-file.txt"
           grep -q 'ELF 64-bit .*statically linked' "$RUNNER_TEMP/gate-file.txt"
+          # The relay connector (outbound-only ops host) is there and refuses to start unset (exit 2).
+          code=0
+          docker run --rm --entrypoint /usr/local/bin/md-runbook-relay-connect md-runbook-ops:ci || code=$?
+          test "$code" = 2
       - name: The compose file with the ops service is valid
         run: docker compose -f apps/relay/compose.example.yml --profile ops config -q
 

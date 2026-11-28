@@ -21,8 +21,11 @@ RUN want=$(sed -n "s/^toolchain //p" go.mod) \
     fi \
  && go mod download
 COPY gate/ ./
-RUN GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
-    go build -trimpath -ldflags="-s -w -buildid=" -o /md-runbook-gate ./cmd/md-runbook-gate
+# md-runbook-relay-connect too, the same way: the connector that dials out to md-runbook relays
+# (outbound-only ops host). It runs as its own container of the pod, from this image.
+RUN export GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
+ && go build -trimpath -ldflags="-s -w -buildid=" -o /md-runbook-gate ./cmd/md-runbook-gate \
+ && go build -trimpath -ldflags="-s -w -buildid=" -o /md-runbook-relay-connect ./cmd/md-runbook-relay-connect
 
 # Debian 13 slim, both stages, by the digest of its multi-arch index: a rebuild gets the bytes we
 # tested, not whatever the tag names that day. A point release at least 7 days old (13.8 came out
@@ -65,15 +68,17 @@ RUN apt-get update \
  && rm -f /etc/ssh/ssh_host_* \
  && useradd --uid 10001 --user-group --create-home --shell /bin/sh ops \
  && install -d -m 755 /etc/md-runbook /etc/md-runbook-ops \
- && install -d -o ops -g ops -m 700 /run/md-runbook-ops /var/lib/md-runbook-ops /var/log/md-runbook
+ && install -d -o ops -g ops -m 700 /run/md-runbook-ops /var/lib/md-runbook-ops /var/log/md-runbook \
+ && install -d -o ops -g ops -m 755 /run/md-runbook-relay
 # kubectl in /usr/bin: md-runbook-gate runs its programs only from root's system folders.
 COPY --from=kubectl /kubectl /usr/bin/kubectl
 COPY --from=gate /md-runbook-gate /usr/local/bin/md-runbook-gate
+COPY --from=gate /md-runbook-relay-connect /usr/local/bin/md-runbook-relay-connect
 COPY ops/sshd_config /etc/ssh/md-runbook-ops.conf
 COPY ops/gate.conf /etc/md-runbook/gate.conf
 COPY ops/start.sh /usr/local/bin/md-runbook-ops-start
 COPY ops/md-runbook-probe /usr/local/bin/md-runbook-probe
-RUN chmod 755 /usr/local/bin/md-runbook-gate /usr/local/bin/md-runbook-ops-start /usr/local/bin/md-runbook-probe \
+RUN chmod 755 /usr/local/bin/md-runbook-gate /usr/local/bin/md-runbook-relay-connect /usr/local/bin/md-runbook-ops-start /usr/local/bin/md-runbook-probe \
  && touch /etc/md-runbook/allowed_signers \
  && chmod 644 /etc/ssh/md-runbook-ops.conf /etc/md-runbook/gate.conf /etc/md-runbook/allowed_signers
 
