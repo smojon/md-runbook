@@ -244,16 +244,13 @@ func (g *Gate) doLoad(rid string, args []string) {
 }
 
 // revoked: the hash is in the revoked list. One hash per line, as md-runbook verify prints it;
-// tolerant of CRLF, blanks, upper case and a sha256: prefix.
+// tolerant of CRLF, blanks, upper case and a sha256: prefix. All of A-Z is lowered, so an upper
+// case SHA256: prefix counts too; before, only A-F was, and such a line didn't match (failing
+// open) while clients matched it (review, 2026-11-28).
 func revoked(list, hash string) bool {
 	for _, l := range strings.Split(list, "\n") {
 		l = strings.NewReplacer("\r", "", " ", "", "\t", "").Replace(l)
-		l = strings.Map(func(r rune) rune {
-			if r >= 'A' && r <= 'F' {
-				return r + 32
-			}
-			return r
-		}, l)
+		l = textutil.ASCIILower(l)
 		l = strings.TrimPrefix(l, "sha256:")
 		if l == hash {
 			return true
