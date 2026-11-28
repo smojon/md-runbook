@@ -5,6 +5,7 @@ package gate
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -253,10 +254,19 @@ func (g *Gate) setupJob() {
 		g.fatal("cells_runner = kubernetes-job: this gate runs in no pod " + host + " of namespace " + j.ns + " (" + err.Error() + ")")
 	}
 	j.opsPod, j.opsSA = host, podServiceAccount(out)
-	if found := foreignTokenMounts(out); len(found) > 0 {
-		msg := "cells_runner = kubernetes-job: in this gate's pod " + host + ", the container " + strings.Join(found, ", ") +
-			" mounts the service account's token: it could run Jobs and exec as the gate, outside the gate's checks. Only the container ops may mount it:" +
-			" set automountServiceAccountToken: false in the pod's spec, and mount the token in ops only (the volume api-token of apps/ops/kubernetes/md-runbook-ops.yaml; apps/ops/README.md, \"Coming from 0.36.x\")"
+	var apiAuds []string
+	if b, err := os.ReadFile(opsTokenFile); err == nil {
+		apiAuds = tokenAudience(string(b))
+	}
+	refuse, notes := ownPodProblems(out, apiAuds)
+	for _, n := range notes {
+		g.log.Event("event", "notice", "reason", "in this gate's pod "+host+", "+n)
+	}
+	if len(refuse) > 0 {
+		msg := "cells_runner = kubernetes-job: in this gate's pod " + host + ", " + strings.Join(refuse, "; ") +
+			": it could run Jobs and exec as the gate, outside the gate's checks. Only the container ops may have the token:" +
+			" set automountServiceAccountToken: false in the pod's spec, mount the token in ops only (the volume api-token of apps/ops/kubernetes/md-runbook-ops.yaml; apps/ops/README.md, \"Coming from 0.36.x\")," +
+			" and share no process namespace. A service mesh's sidecar may keep a token of its own audience"
 		g.log.Event("event", "self-check", "status", "refused", "reason", msg)
 		g.fatal(msg)
 	}
@@ -1870,13 +1880,14 @@ type kubeObj struct {
 		DeletionTimestamp string            `json:"deletionTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
-		Containers          []kubeContainer   `json:"containers"`
-		InitContainers      []kubeContainer   `json:"initContainers"`
-		EphemeralContainers []kubeContainer   `json:"ephemeralContainers"`
-		Volumes             []kubeVolume      `json:"volumes"`
-		ServiceAccountName  string            `json:"serviceAccountName"`
-		ResourceAttributes  map[string]string `json:"resourceAttributes"`
-		Namespace           string            `json:"namespace"`
+		Containers            []kubeContainer   `json:"containers"`
+		InitContainers        []kubeContainer   `json:"initContainers"`
+		EphemeralContainers   []kubeContainer   `json:"ephemeralContainers"`
+		Volumes               []kubeVolume      `json:"volumes"`
+		ServiceAccountName    string            `json:"serviceAccountName"`
+		ShareProcessNamespace *bool             `json:"shareProcessNamespace"`
+		ResourceAttributes    map[string]string `json:"resourceAttributes"`
+		Namespace             string            `json:"namespace"`
 	} `json:"spec"`
 	Status struct {
 		Phase         string     `json:"phase"`
@@ -1915,65 +1926,138 @@ type kubeContainer struct {
 		Name      string `json:"name"`
 		MountPath string `json:"mountPath"`
 	} `json:"volumeMounts"`
+	// An ephemeral container's: the container whose process namespace it shares (kubectl debug
+	// --target).
+	TargetContainerName string `json:"targetContainerName"`
 }
 
-// kubeVolume: a pod's volume, as far as tokenVolume needs it.
+// kubeVolume: a pod's volume, as far as ownPodProblems needs it.
 type kubeVolume struct {
 	Name      string `json:"name"`
 	Projected *struct {
 		Sources []struct {
-			ServiceAccountToken *struct{} `json:"serviceAccountToken"`
+			ServiceAccountToken *struct {
+				Audience string `json:"audience"`
+			} `json:"serviceAccountToken"`
 		} `json:"sources"`
 	} `json:"projected"`
 }
 
-// tokenVolume: the volume holds a service account token: Kubernetes' own (kube-api-access-*,
-// what the ServiceAccount admission controller adds), or any projected serviceAccountToken.
-func (v kubeVolume) tokenVolume() bool {
+// tokenAudiences: the audiences of the service account tokens a volume holds: "" for the API
+// server's own (Kubernetes' kube-api-access-*, or a projected serviceAccountToken without an
+// audience), else the projected source's audience.
+func (v kubeVolume) tokenAudiences() []string {
+	var auds []string
 	if strings.HasPrefix(v.Name, "kube-api-access-") {
-		return true
+		auds = append(auds, "")
 	}
 	if v.Projected != nil {
 		for _, src := range v.Projected.Sources {
 			if src.ServiceAccountToken != nil {
-				return true
+				auds = append(auds, src.ServiceAccountToken.Audience)
 			}
 		}
 	}
-	return false
+	return auds
 }
 
-// foreignTokenMounts: the containers of the gate's own pod, other than ops, that mount a
-// service account token (as "container (volume)"). The gate's account may run Jobs and exec
-// into them: a second container with its token (a sidecar, relay-connector.yaml's container on a
-// manifest that still automounts) could do the same, outside the gate's checks. The stock
-// manifest sets automountServiceAccountToken: false and mounts the token in ops only.
-func foreignTokenMounts(out []byte) []string {
-	objs, err := kubeObjects(out)
-	if err != nil || len(objs) != 1 {
+// opsTokenFile: the gate's own token (md-runbook-ops.yaml's api-token in the container ops).
+const opsTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+
+// tokenAudience: the aud claim of a service account token (a JWT; read, not verified: it is the
+// gate's own file), as a list; nil when it can't be read.
+func tokenAudience(jwt string) []string {
+	parts := strings.Split(strings.TrimSpace(jwt), ".")
+	if len(parts) != 3 {
 		return nil
 	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return nil
+	}
+	var claims struct {
+		Aud json.RawMessage `json:"aud"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || len(claims.Aud) == 0 {
+		return nil
+	}
+	var one string
+	if json.Unmarshal(claims.Aud, &one) == nil && one != "" {
+		return []string{one}
+	}
+	var many []string
+	if json.Unmarshal(claims.Aud, &many) == nil && len(many) > 0 {
+		return many
+	}
+	return nil
+}
+
+// ownPodProblems: what in the gate's own pod could act as the gate outside its checks (refuse),
+// and what the gate lets pass but says (notes). The gate's account may run Jobs and exec into
+// them; the stock manifest sets automountServiceAccountToken: false and mounts the token in the
+// container ops only. Refused:
+//   - another container (init and ephemeral ones too) mounting a token the API server takes:
+//     Kubernetes' own, a projected one without an audience, or one for an audience of the gate's
+//     own token (apiAuds; nil when unknown: then every projected token counts, fail closed). A
+//     token for another audience (a service mesh's: Istio's istio-ca, Linkerd's identity) is a
+//     note: the API server refuses it;
+//   - shareProcessNamespace: every container then reaches the gate's files through
+//     /proc/PID/root, the token included;
+//   - an ephemeral container targeting ops (kubectl debug --target=ops): the same.
+//
+// Not seen: a legacy Secret of type kubernetes.io/service-account-token mounted by name; telling
+// it apart needs get on Secrets, which the gate's account doesn't have.
+func ownPodProblems(out []byte, apiAuds []string) (refuse, notes []string) {
+	objs, err := kubeObjects(out)
+	if err != nil || len(objs) != 1 {
+		return nil, nil
+	}
 	p := objs[0]
-	tokens := map[string]bool{}
+	api := func(aud string) bool {
+		if aud == "" || apiAuds == nil {
+			return true
+		}
+		for _, a := range apiAuds {
+			if a == aud {
+				return true
+			}
+		}
+		return false
+	}
+	apiVol, otherVol := map[string]bool{}, map[string]string{}
 	for _, v := range p.Spec.Volumes {
-		if v.tokenVolume() {
-			tokens[v.Name] = true
+		for _, aud := range v.tokenAudiences() {
+			if api(aud) {
+				apiVol[v.Name] = true
+			} else {
+				otherVol[v.Name] = aud
+			}
 		}
 	}
-	var found []string
 	for _, list := range [][]kubeContainer{p.Spec.InitContainers, p.Spec.Containers, p.Spec.EphemeralContainers} {
 		for _, c := range list {
 			if c.Name == "ops" {
 				continue
 			}
 			for _, m := range c.VolumeMounts {
-				if tokens[m.Name] {
-					found = append(found, c.Name+" ("+m.Name+")")
+				switch {
+				case apiVol[m.Name]:
+					refuse = append(refuse, "the container "+c.Name+" ("+m.Name+") mounts the service account's token")
+				case otherVol[m.Name] != "":
+					notes = append(notes, "the container "+c.Name+" mounts a service account token for the audience "+otherVol[m.Name]+" ("+m.Name+"), which the API server doesn't take: allowed")
 				}
 			}
 		}
 	}
-	return found
+	if p.Spec.ShareProcessNamespace != nil && *p.Spec.ShareProcessNamespace {
+		refuse = append(refuse, "the pod sets shareProcessNamespace: true, so its other containers reach the token of ops through /proc")
+	}
+	for _, c := range p.Spec.EphemeralContainers {
+		if c.TargetContainerName == "ops" {
+			refuse = append(refuse, "the ephemeral container "+c.Name+" targets ops (kubectl debug --target=ops), so it reaches the token of ops through /proc: restart the pod")
+		}
+	}
+	return refuse, notes
 }
 
 // kubeObjects: the objects in kubectl's output: one or more JSON values, each an object or a

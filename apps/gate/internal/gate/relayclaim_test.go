@@ -239,6 +239,29 @@ func TestConnProc(t *testing.T) {
 			t.Errorf("%v: %d, want %d", c.chain, got, c.want)
 		}
 	}
+	// The walk itself, with sshd's listener as PID 1 (an image running `sshd -D` alone): PID 1 is
+	// walked, so the connection's process (pid 20) is found, not the login's child (pid 30).
+	stats := map[int]string{
+		31: "31 (sh) S 30 31 31 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 900 0 0",
+		30: "30 (sshd-session) S 20 30 30 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 800 0 0",
+		20: "20 (sshd-session) S 1 20 20 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 500 0 0",
+		1:  "1 (sshd) S 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10 0 0",
+	}
+	read := func(pid int) (string, bool) { s, ok := stats[pid]; return s, ok }
+	chain, starts := ancestors(31, read)
+	if len(chain) != 4 || chain[3].PID != 1 {
+		t.Fatalf("ancestors: %+v", chain)
+	}
+	if i := connProc(chain); i != 2 || chain[i].PID != 20 || starts[i] != "500" {
+		t.Errorf("listener as PID 1: %d %+v %q", i, chain, starts)
+	}
+	// PID 1 another program (tini, as in the ops image): walked too, and not taken for sshd.
+	stats[1] = "1 (tini) S 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 10 0 0"
+	stats[20] = "20 (sshd) S 1 20 20 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 500 0 0"
+	stats[30] = "30 (sshd-session) S 20 30 30 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 800 0 0"
+	if chain, starts := ancestors(30, read); connProc(chain) != 0 || starts[connProc(chain)] != "800" {
+		t.Errorf("under tini: %+v %q", chain, starts)
+	}
 	boot := time.Unix(1_800_000_000, 0)
 	if got := procStart(boot, "12345"); !got.Equal(boot.Add(123450 * time.Millisecond)) {
 		t.Errorf("procStart: %v", got)

@@ -220,26 +220,38 @@ func sshdConnStart() time.Time {
 	if !procs.HaveProc() {
 		return time.Time{}
 	}
-	var chain []procs.Proc
-	var starts []string
-	for pid, i := os.Getppid(), 0; pid > 1 && i < 12; i++ {
+	chain, starts := ancestors(os.Getppid(), func(pid int) (string, bool) {
 		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-		if err != nil {
-			break
-		}
-		p, ok := procs.ParseStat(string(b))
-		if !ok {
-			break
-		}
-		chain = append(chain, p)
-		starts = append(starts, procs.ParseStartTime(string(b)))
-		pid = p.PPID
-	}
+		return string(b), err == nil
+	})
 	i := connProc(chain)
 	if i < 0 {
 		return time.Time{}
 	}
 	return procStart(bootTime(), starts[i])
+}
+
+// ancestors: the processes from pid up, parent first, and each one's starttime, from their
+// /proc/PID/stat (stat reads it). PID 1 is one of them: sshd's listener is PID 1 in an image that
+// runs `sshd -D` alone (re-check of pair-ops: without it, the walk took the login's child).
+func ancestors(pid int, stat func(int) (string, bool)) (chain []procs.Proc, starts []string) {
+	for i := 0; pid >= 1 && i < 12; i++ {
+		s, ok := stat(pid)
+		if !ok {
+			break
+		}
+		p, ok := procs.ParseStat(s)
+		if !ok {
+			break
+		}
+		chain = append(chain, p)
+		starts = append(starts, procs.ParseStartTime(s))
+		if pid == 1 {
+			break
+		}
+		pid = p.PPID
+	}
+	return chain, starts
 }
 
 func isSSHD(comm string) bool {

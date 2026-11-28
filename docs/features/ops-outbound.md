@@ -235,7 +235,8 @@ The log shows `relay-up` for each relay. The patch is
 - **No service account token in `relay-connect`.** The patch mounts the token in the container
   `ops` only, as the stock `md-runbook-ops.yaml` does. So it is safe on an older copy too
   ([the upgrade note](../../apps/ops/README.md#in-a-cluster)).
-- **The gate checks it:** it refuses sessions while another container of its pod mounts a token.
+- **The gate checks it:** it refuses sessions while another container of its pod can use its
+  token. A service mesh's sidecar, with a token for its own audience, passes.
 - **An account of its own:** `relay-connect` runs as uid 10002, not as `ops`.
 - **The connector's token is a Secret,** mounted in `relay-connect` only. Never put it in `env`: the cells
   read every pod spec.

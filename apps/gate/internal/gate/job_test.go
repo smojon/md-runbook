@@ -4,6 +4,7 @@ package gate
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -416,40 +417,90 @@ func TestParseOwnPod(t *testing.T) {
 	}
 }
 
-// Only the container ops may mount a service account token (review of pair-ops, H1): the
-// stock pod passes; a pod that still automounts, with relay-connect, or a sidecar mounting a
-// projected token of its own, is refused.
-func TestForeignTokenMounts(t *testing.T) {
+// Only the container ops may have a service account token the API server takes (review of
+// pair-ops, H1, and its re-check): the stock pod passes, and so does a service mesh's sidecar
+// with a token for its own audience (a note); a pod that still automounts, with relay-connect, a
+// sidecar with a projected token for the API server, shareProcessNamespace, or an ephemeral
+// container targeting ops is refused.
+func TestOwnPodProblems(t *testing.T) {
 	pod := func(volumes, containers, more string) []byte {
 		return []byte(`{"kind":"Pod","metadata":{"name":"ops-1","uid":"u-1"},"spec":{"volumes":[` + volumes + `],"containers":[` + containers + `]` + more + `}}`)
 	}
+	api := []string{"https://kubernetes.default.svc.cluster.local"}
 	apiToken := `{"name":"api-token","projected":{"sources":[{"serviceAccountToken":{"expirationSeconds":3607,"path":"token"}},{"configMap":{"name":"kube-root-ca.crt"}}]}}`
 	sessions := `{"name":"relay-sessions","emptyDir":{"medium":"Memory"}}`
 	ops := `{"name":"ops","image":"ops:1","volumeMounts":[{"name":"api-token","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount"},{"name":"relay-sessions","mountPath":"/run/md-runbook-relay"}]}`
 	connect := `{"name":"relay-connect","image":"ops:1","volumeMounts":[{"name":"relay-sessions","mountPath":"/run/md-runbook-relay"}]}`
-	for name, out := range map[string][]byte{
-		"stock":                pod(apiToken+","+sessions, ops+","+connect, ""),
-		"ops alone, automount": pod(`{"name":"kube-api-access-x7k2p","projected":{"sources":[{"serviceAccountToken":{"path":"token"}}]}}`, `{"name":"ops","volumeMounts":[{"name":"kube-api-access-x7k2p","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount"}]}`, ""),
-		"not a pod":            []byte(`{`),
+	// Istio's injected sidecar: istio-token for the audience istio-ca (Linkerd's identity token
+	// is the same kind of thing).
+	istioVol := `{"name":"istio-token","projected":{"sources":[{"serviceAccountToken":{"audience":"istio-ca","expirationSeconds":43200,"path":"istio-token"}}]}}`
+	istio := `{"name":"istio-proxy","volumeMounts":[{"name":"istio-token","mountPath":"/var/run/secrets/tokens"}]}`
+	istioInit := `,"initContainers":[{"name":"istio-init","volumeMounts":[]}]`
+	for name, c := range map[string]struct {
+		out   []byte
+		notes int
+	}{
+		"stock":                {pod(apiToken+","+sessions, ops+","+connect, ""), 0},
+		"ops alone, automount": {pod(`{"name":"kube-api-access-x7k2p","projected":{"sources":[{"serviceAccountToken":{"path":"token"}}]}}`, `{"name":"ops","volumeMounts":[{"name":"kube-api-access-x7k2p","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount"}]}`, ""), 0},
+		"istio sidecar":        {pod(apiToken+","+istioVol, ops+","+istio, istioInit+`,"shareProcessNamespace":false`), 1},
+		"debugger elsewhere":   {pod(apiToken, ops, `,"ephemeralContainers":[{"name":"debugger","targetContainerName":"other"}]`), 0},
+		"not a pod":            {[]byte(`{`), 0},
 	} {
-		if found := foreignTokenMounts(out); len(found) != 0 {
-			t.Errorf("%s: %q", name, found)
+		refuse, notes := ownPodProblems(c.out, api)
+		if len(refuse) != 0 || len(notes) != c.notes {
+			t.Errorf("%s: %q %q", name, refuse, notes)
+		}
+		if c.notes > 0 && !strings.Contains(notes[0], "istio-proxy mounts a service account token for the audience istio-ca") {
+			t.Errorf("%s: note %q", name, notes)
 		}
 	}
 	// A 0.36.x copy plus the patch without automount false: Kubernetes adds kube-api-access-* to
 	// every container that has nothing at the token's path.
 	auto := `{"name":"kube-api-access-x7k2p","projected":{"sources":[{"serviceAccountToken":{"expirationSeconds":3607,"path":"token"}}]}}`
 	connectAuto := `{"name":"relay-connect","volumeMounts":[{"name":"relay-sessions","mountPath":"/run/md-runbook-relay"},{"name":"kube-api-access-x7k2p","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount"}]}`
-	if found := foreignTokenMounts(pod(apiToken+","+sessions+","+auto, ops+","+connectAuto, "")); len(found) != 1 || found[0] != "relay-connect (kube-api-access-x7k2p)" {
-		t.Errorf("automount: %q", found)
+	if refuse, _ := ownPodProblems(pod(apiToken+","+sessions+","+auto, ops+","+connectAuto, ""), api); len(refuse) != 1 || !strings.Contains(refuse[0], "relay-connect (kube-api-access-x7k2p) mounts the service account's token") {
+		t.Errorf("automount: %q", refuse)
 	}
-	// A sidecar's own projected token, an init container, an ephemeral one (kubectl debug).
-	own := `{"name":"mesh-token","projected":{"sources":[{"serviceAccountToken":{"audience":"istio-ca","path":"istio-token"}}]}}`
-	side := `{"name":"istio-proxy","volumeMounts":[{"name":"mesh-token","mountPath":"/var/run/secrets/tokens"}]}`
+	// Projected tokens for the API server: no audience, or one of the gate's own token's; in an
+	// init container, a sidecar, an ephemeral one.
+	own := `{"name":"side-token","projected":{"sources":[{"serviceAccountToken":{"audience":"https://kubernetes.default.svc.cluster.local","path":"t"}}]}}`
+	side := `{"name":"sidecar","volumeMounts":[{"name":"side-token","mountPath":"/var/run/secrets/tokens"}]}`
 	more := `,"initContainers":[{"name":"init","volumeMounts":[{"name":"api-token","mountPath":"/t"}]}],"ephemeralContainers":[{"name":"debugger","volumeMounts":[{"name":"api-token","mountPath":"/t"}]}]`
-	found := foreignTokenMounts(pod(apiToken+","+own, ops+","+side, more))
-	if strings.Join(found, ";") != "init (api-token);istio-proxy (mesh-token);debugger (api-token)" {
-		t.Errorf("sidecars: %q", found)
+	refuse, _ := ownPodProblems(pod(apiToken+","+own, ops+","+side, more), api)
+	if len(refuse) != 3 || !strings.Contains(refuse[0], "init (api-token)") || !strings.Contains(refuse[1], "sidecar (side-token)") || !strings.Contains(refuse[2], "debugger (api-token)") {
+		t.Errorf("projected: %q", refuse)
+	}
+	// The gate's own audience unknown: every projected token counts (fail closed).
+	if refuse, notes := ownPodProblems(pod(apiToken+","+istioVol, ops+","+istio, ""), nil); len(refuse) != 1 || len(notes) != 0 {
+		t.Errorf("unknown audience: %q %q", refuse, notes)
+	}
+	// Process sharing: the whole pod, or an ephemeral container in ops's.
+	if refuse, _ := ownPodProblems(pod(apiToken, ops+","+connect, `,"shareProcessNamespace":true`), api); len(refuse) != 1 || !strings.Contains(refuse[0], "shareProcessNamespace: true") {
+		t.Errorf("shareProcessNamespace: %q", refuse)
+	}
+	if refuse, _ := ownPodProblems(pod(apiToken, ops, `,"ephemeralContainers":[{"name":"debugger-x1","targetContainerName":"ops"}]`), api); len(refuse) != 1 || !strings.Contains(refuse[0], "debugger-x1 targets ops") {
+		t.Errorf("debug --target=ops: %q", refuse)
+	}
+}
+
+// The aud claim of the gate's own token (a JWT, read, not verified).
+func TestTokenAudience(t *testing.T) {
+	jwt := func(payload string) string {
+		return "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".c2ln"
+	}
+	for in, want := range map[string][]string{
+		jwt(`{"aud":["https://kubernetes.default.svc.cluster.local","k3s"],"sub":"system:serviceaccount:md-runbook-ops:md-runbook-ops"}`): {"https://kubernetes.default.svc.cluster.local", "k3s"},
+		jwt(`{"aud":"api"}`) + "\n": {"api"},
+		jwt(`{"sub":"x"}`):          nil,
+		jwt(`{"aud":[]}`):           nil,
+		jwt(`{"aud":7}`):            nil,
+		"not.a.jwt.at.all":          nil,
+		"a.%%%.c":                   nil,
+		"":                          nil,
+	} {
+		if got := tokenAudience(in); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }
 

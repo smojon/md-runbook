@@ -392,9 +392,16 @@ container `ops` only. Copy three things into your copy of `md-runbook-ops.yaml`,
 
 Why: Kubernetes mounts the token in every container. A second one, such as
 [relay-connector.yaml](kubernetes/relay-connector.yaml)'s, would get it too.
-- **The gate now refuses sessions while another container of its pod mounts a token.** The
-  message names the container: a sidecar of a service mesh, say. It could run Jobs and exec as
-  the gate, outside its checks.
+- **The gate now refuses sessions while another container of its pod can use its token.** Such
+  a container could run Jobs and exec as the gate, outside its checks. Refused, by name:
+  - another container that mounts a token the API server takes: Kubernetes' own, or a projected
+    one without an audience or with the API server's;
+  - `shareProcessNamespace: true`: every container then reaches the token through `/proc`;
+  - an ephemeral container that targets `ops` (`kubectl debug --target=ops`): restart the pod.
+- **Service meshes still work.** Istio's or Linkerd's sidecar mounts a token for its own
+  audience, which the API server refuses. The gate logs a `notice` and goes on.
+- **Not seen:** a legacy Secret of type `kubernetes.io/service-account-token` mounted by name.
+  Telling it apart needs `get` on Secrets, which the gate's account doesn't have. Don't mount one.
 - **Without the three,** and with no other container, nothing changes.
 - **All three, or none.** Without the volume, the gate has no token: sessions refuse with
   `kubectl has no current context`.
