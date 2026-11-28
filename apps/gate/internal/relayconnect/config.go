@@ -35,8 +35,9 @@ const (
 	DefaultSessionsDir = "/run/md-runbook-relay"
 	// TokenPrefix: every connector token starts with it (the relay refuses others at start).
 	TokenPrefix = "mdrbc-"
-	// MinToken: the relay's shortest token.
-	MinToken = 24
+	// MinRandom: characters a connector token holds after its prefix, at least, as the relay
+	// checks at start (apps/relay config.ts CONNECTOR_MIN_RANDOM): 128 bits as hex.
+	MinRandom = 32
 )
 
 // Config is what Load read.
@@ -282,8 +283,8 @@ func ReadToken(path string) (string, error) {
 		return "", fmt.Errorf("%s is empty", path)
 	case !strings.HasPrefix(tok, TokenPrefix):
 		return "", fmt.Errorf("%s: a connector token starts with %s (client tokens can't register)", path, TokenPrefix)
-	case len(tok) < MinToken:
-		return "", fmt.Errorf("%s: the token is shorter than %d characters", path, MinToken)
+	case len(tok)-len(TokenPrefix) < MinRandom:
+		return "", fmt.Errorf("%s: a connector token needs at least %d characters after %s (printf '%s%%s\\n' \"$(openssl rand -hex 32)\")", path, MinRandom, TokenPrefix, TokenPrefix)
 	}
 	for i := 0; i < len(tok); i++ {
 		if !tchar(tok[i]) {

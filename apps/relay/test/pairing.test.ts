@@ -373,7 +373,8 @@ describe('relay pairing', () => {
   });
 
   it('a locked address that keeps guessing loses the connector exception too (review of the M2 fix)', async () => {
-    const { relay, url } = await startRelay({ maxFailures: 2 });
+    const logs: LogEvent[] = [];
+    const { relay, url } = await startRelay({ maxFailures: 2 }, logs);
     try {
       const from = '198.51.100.9';
       const guess = (n: number): Promise<Fake | number> => connector(url, 'prod', `mdrbc-guess-${n}-0123456789abcdef0123456789`, { from });
@@ -391,6 +392,10 @@ describe('relay pairing', () => {
       // The list per address stays bounded at the ceiling.
       for (let i = 0; i < 30; i++) assert.equal(await guess(100 + i), 429);
       assert.equal(relay.failureClients(), 1);
+      // Logged once, when the ceiling was reached: a refused real connector can be alerted on.
+      const loud = logs.filter((l) => l.event === 'connector-ceiling');
+      assert.equal(loud.length, 1);
+      assert.deepEqual([loud[0]!.client, loud[0]!.name, loud[0]!.failures], [from, 'prod', 20]);
       // Another address is untouched.
       const other = asFake(await connector(url, 'prod', CONN, { from: '198.51.100.10', mode: 'manual' }));
       other.ws.close();

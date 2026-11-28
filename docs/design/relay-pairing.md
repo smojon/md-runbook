@@ -220,6 +220,7 @@ New risks, and what limits them:
 | Someone takes a name. | The operator binds each name to its tokens. |
 | Replay. | TLS only. Ids are random, 128 bits, single-use, valid 10 s, bound to name and token. |
 | One source address locks all out. | The 127.x source spreading. |
+| Anyone on the cluster's egress address locks its connector out on purpose: about ten times `RELAY_MAX_FAILURES` bad guesses a window. | Break-glass: `kubectl port-forward`. Alert on `connector-ceiling`. |
 | Trust on first use. | Today: the operator hands out the host key with the token, and users compare it before `yes` or Trust. Planned: host keys in the app's pairing. Never `StrictHostKeyChecking no`. |
 | The egress rule to IP:443. | Fixed addresses, documented. It is a small exfiltration path for the ops container too. |
 | A forged client address. | Parsed as an IP address, logged only. |

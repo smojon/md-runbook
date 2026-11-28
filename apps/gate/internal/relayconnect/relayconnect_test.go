@@ -27,7 +27,7 @@ import (
 	"github.com/smojon/md-runbook/apps/gate/internal/wsclient"
 )
 
-const testToken = "mdrbc-0123456789abcdefghijklmnop"
+const testToken = "mdrbc-0123456789abcdefghijklmnopqrstuv"
 
 // ---- a relay speaking the pairing protocol (section 1), in httptest ----
 
@@ -394,22 +394,24 @@ func TestLoad(t *testing.T) {
 		env  func(string) string
 		want string
 	}{
-		"nothing":        {func(string) string { return "" }, EnvURLs + " is not set"},
-		"no name":        {env(EnvName, ""), EnvName + " is not set"},
-		"bad name":       {env(EnvName, "Prod_EU"), EnvName},
-		"no token file":  {env(EnvTokenFile, ""), EnvTokenFile + " is not set"},
-		"missing file":   {env(EnvTokenFile, filepath.Join(t.TempDir(), "none")), EnvTokenFile},
-		"client token":   {env(EnvTokenFile, tokenFile(t, "0123456789abcdefghijklmnopqrstuvwxyz")), "starts with mdrbc-"},
-		"short token":    {env(EnvTokenFile, tokenFile(t, "mdrbc-short")), "shorter than 24"},
-		"token chars":    {env(EnvTokenFile, tokenFile(t, "mdrbc-0123456789abcdef ghijklmn")), "character"},
-		"ws:// remote":   {env(EnvURLs, "ws://r1.example.net"), "use wss://"},
-		"twice":          {env(EnvURLs, "wss://r1.example.net,wss://r1.example.net/"), "listed twice"},
-		"empty entry":    {env(EnvURLs, "wss://r1.example.net,"), "empty entry"},
-		"sshd":           {env(EnvSSHD, "2222"), EnvSSHD},
-		"max sessions":   {env(EnvMaxSessions, "0"), EnvMaxSessions},
-		"max sessions 2": {env(EnvMaxSessions, "many"), EnvMaxSessions},
-		"spread":         {env(EnvSpread, "maybe"), EnvSpread},
-		"ca file":        {env(EnvCAFile, good), EnvCAFile},
+		"nothing":       {func(string) string { return "" }, EnvURLs + " is not set"},
+		"no name":       {env(EnvName, ""), EnvName + " is not set"},
+		"bad name":      {env(EnvName, "Prod_EU"), EnvName},
+		"no token file": {env(EnvTokenFile, ""), EnvTokenFile + " is not set"},
+		"missing file":  {env(EnvTokenFile, filepath.Join(t.TempDir(), "none")), EnvTokenFile},
+		"client token":  {env(EnvTokenFile, tokenFile(t, "0123456789abcdefghijklmnopqrstuvwxyz")), "starts with mdrbc-"},
+		"short token":   {env(EnvTokenFile, tokenFile(t, "mdrbc-short")), "at least 32 characters after mdrbc-"},
+		// The relay's floor (apps/relay config.ts): 31 after the prefix is one short.
+		"31 after prefix": {env(EnvTokenFile, tokenFile(t, "mdrbc-0123456789abcdefghijklmnopqrstu")), `"$(openssl rand -hex 32)"`},
+		"token chars":     {env(EnvTokenFile, tokenFile(t, "mdrbc-0123456789abcdef ghijklmnopqrstuvwxyz")), "character"},
+		"ws:// remote":    {env(EnvURLs, "ws://r1.example.net"), "use wss://"},
+		"twice":           {env(EnvURLs, "wss://r1.example.net,wss://r1.example.net/"), "listed twice"},
+		"empty entry":     {env(EnvURLs, "wss://r1.example.net,"), "empty entry"},
+		"sshd":            {env(EnvSSHD, "2222"), EnvSSHD},
+		"max sessions":    {env(EnvMaxSessions, "0"), EnvMaxSessions},
+		"max sessions 2":  {env(EnvMaxSessions, "many"), EnvMaxSessions},
+		"spread":          {env(EnvSpread, "maybe"), EnvSpread},
+		"ca file":         {env(EnvCAFile, good), EnvCAFile},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := Load(tc.env)
@@ -791,7 +793,7 @@ func TestAcceptUsesTheControlSocketsToken(t *testing.T) {
 	h := newHarness(t, sshd.ln.Addr().String(), fr.url())
 	h.start(t)
 	ctl := recv(t, fr.ctl, "the control socket")
-	if err := os.WriteFile(h.r.cfg.TokenFiles[0], []byte("mdrbc-rotated-0123456789abcdefgh\n"), 0o600); err != nil {
+	if err := os.WriteFile(h.r.cfg.TokenFiles[0], []byte("mdrbc-rotated-0123456789abcdefghijklmnop\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	id := newID()

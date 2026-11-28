@@ -320,21 +320,32 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
   const sweepExpired = (now: number): void => {
     for (const key of [...failures.keys()]) failedRecently(key, now);
   };
-  const recordFailure = (key: string, now: number): void => {
+  // Keys that reached the connector ceiling in their current window: logged once per window.
+  const atCeiling = new Set<string>();
+  const ceiling = config.maxFailures * CONNECTOR_FAILURE_FACTOR;
+  const recordFailure = (key: string, now: number, at: { client: string; name?: string }): void => {
     if (!failures.has(key) && failures.size >= maxFailureClients) {
       sweepExpired(now);
       for (const oldest of failures.keys()) {
         if (failures.size < maxFailureClients) break;
         failures.delete(oldest);
+        atCeiling.delete(oldest);
       }
     }
     // At most the connector ceiling per address: the list stays bounded under a brute force.
-    failures.set(key, [...(failures.get(key) ?? []), now].slice(-config.maxFailures * CONNECTOR_FAILURE_FACTOR));
+    failures.set(key, [...(failures.get(key) ?? []), now].slice(-ceiling));
+    // Even a valid connector token is refused from here on: the real connector may be among them
+    // (anyone behind the cluster's egress address can do this on purpose). Loud, once a window.
+    if (!atCeiling.has(key) && failedRecently(key, now) >= ceiling) {
+      atCeiling.add(key);
+      log({ event: 'connector-ceiling', client: at.client, name: at.name, failures: ceiling, window_s: Math.round(config.failWindowMs / 1000) });
+    }
   };
   const failedRecently = (key: string, now: number): number => {
     const list = (failures.get(key) ?? []).filter((t) => now - t < config.failWindowMs);
     if (list.length > 0) failures.set(key, list);
     else failures.delete(key);
+    if (list.length < ceiling) atCeiling.delete(key);
     return list.length;
   };
   // Node's timers take at most 2^31-1 ms; a window of 0 (no lockout) still sweeps once a second.
@@ -453,6 +464,11 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     const endpoint = Object.hasOwn(endpoints, url.pathname) ? endpoints[url.pathname] : undefined;
     if (!endpoint) return refuse(404, 'path');
     const failed = failedRecently(key, now);
+    /** The name asked for, when it is one (never anything else from the request in the log). */
+    const nameOf = (u: URL): string | undefined => {
+      const n = u.searchParams.get('name') ?? '';
+      return NAME.test(n) ? n : undefined;
+    };
     const locked = failed >= config.maxFailures;
     const connectorSide = endpoint === 'control' || endpoint === 'accept';
     if (locked && !connectorSide) return refuse(429, 'too many failed tokens');
@@ -473,17 +489,17 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     // valid connector token, from its own ranges, passes the lockout; anything else gets the 429.
     if (locked && !(entry?.kind === 'connector' && sourceOk(entry, client))) {
       // Still a failed check: guesses from a locked address count towards the ceiling.
-      recordFailure(key, now);
+      recordFailure(key, now, { client, name: nameOf(url) });
       return refuse(429, 'too many failed tokens');
     }
     if (entry === undefined) {
-      recordFailure(key, now);
+      recordFailure(key, now, { client, name: nameOf(url) });
       return refuse(401, 'token');
     }
     const kinds = endpoint === 'ssh' ? ['v1'] : endpoint === 'connect' ? ['v1', 'client'] : ['connector'];
     if (!kinds.includes(entry.kind)) {
       // A connector token where clients go, or the other way: a token in the wrong place counts as wrong.
-      recordFailure(key, now);
+      recordFailure(key, now, { client, name: nameOf(url) });
       return refuse(401, `${entry.kind} token`, { token: entry.name });
     }
     const token = entry.name;

@@ -214,13 +214,17 @@ line and restart the relay.
 ### Logs in pairing mode
 
 Alert on `connector-duplicate` and `connector-refused-limit`. Either may mean a stolen connector
-token: it can register first, after a relay restart or a rollout, and hold both places.
+token: it can register first, after a relay restart or a rollout, and hold both places. Alert on
+`connector-ceiling` too: an address past the connector ceiling, where even the real connector is
+refused.
 
 - `connector-up` and `connector-down`: the name, the token's name, the connector's address, and
   why it went.
 - `connector-duplicate`: a second connector of a name, with both addresses.
 - `connector-refused-limit`: a connector refused because its name is full, with its address and
   those of the connectors there.
+- `connector-ceiling`: an address reached ten times `RELAY_MAX_FAILURES` failed tokens in the
+  window, once per window, with the name asked for.
 - `warning` at start: a connector line without ranges.
 - `left`: a client that went before its connector answered.
 - `handover`: a session moved from a dropped connector to the next.

@@ -10,8 +10,8 @@ import (
 // so with one token for two relays it could register the name at the other one.
 
 const (
-	token1 = "mdrbc-relay-one-0123456789abcdefghij"
-	token2 = "mdrbc-relay-two-0123456789abcdefghij"
+	token1 = "mdrbc-relay-one-0123456789abcdefghijklmn"
+	token2 = "mdrbc-relay-two-0123456789abcdefghijklmn"
 )
 
 func TestLoadTokenFiles(t *testing.T) {
