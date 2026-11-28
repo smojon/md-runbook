@@ -20,11 +20,8 @@ on:
       - 'scripts/ci/ops-job-session.sh'
       - 'scripts/ci/ops-ssh-certs.sh'
       - 'scripts/ci/ops-audit-who.sh'
-<<<<<<< HEAD
       - 'scripts/ci/ops-relay-pairing.sh'
-=======
       - 'scripts/ci/ops-relay-connector.sh'
->>>>>>> ee53104 (Ops: token in the ops container only, relay-connector.yaml, outbound only (step 6))
       - 'scripts/ci/probe-metrics.sh'
       - '.github/workflows/ops.yml'
   workflow_dispatch:
