@@ -107,6 +107,15 @@ class FakeRelay {
     return this;
   }
 
+  /**
+   * Wait until the relay has seen the close of every connection earlier tests opened: a close
+   * that comes late (later on Linux and macOS than on Windows: CI, 2026-11-28) must not land in
+   * the next test's counts. Not cut here: a cut is an error on the client's side.
+   */
+  async settle(): Promise<void> {
+    await until("the relay's side of earlier connections closed", () => this.wss.clients.size === 0);
+  }
+
   async stop(): Promise<void> {
     for (const s of this.held) s.destroy();
     for (const c of this.wss.clients) c.terminate();
@@ -192,7 +201,8 @@ describe('connectRelay', () => {
     await Promise.all(relays.map((r) => r.stop()));
     ssh.close();
   });
-  const reset = (): void => {
+  const reset = async (): Promise<void> => {
+    await Promise.all(relays.map((r) => r.settle()));
     for (const r of relays) {
       r.seen = [];
       r.closes = [];
@@ -204,7 +214,7 @@ describe('connectRelay', () => {
   };
 
   it('SSH runs through the first relay that takes it: a dead one and a 503 are passed over', async () => {
-    reset();
+    await reset();
     const [r503, good] = relays as [FakeRelay, FakeRelay];
     r503.mode = { kind: 'refuse', status: 503 };
     good.mode = { kind: 'tcp', port: (ssh.address() as net.AddressInfo).port };
@@ -229,7 +239,7 @@ describe('connectRelay', () => {
   });
 
   it('every relay failing: one reason per relay, in order', async () => {
-    reset();
+    await reset();
     const [a, b, c] = relays as [FakeRelay, FakeRelay, FakeRelay];
     a.mode = { kind: 'refuse', status: 504 };
     b.info = { ...INFO, capabilities: ['ssh'] };
@@ -248,7 +258,7 @@ describe('connectRelay', () => {
   });
 
   it("every refusal of the relay's spec in plain words, and the next relay tried after each", async () => {
-    reset();
+    await reset();
     const [r, good] = relays as [FakeRelay, FakeRelay];
     const words: [number, string, string?][] = [
       [400, 'HTTP 400 (the relay could not use the request)'],
@@ -271,7 +281,7 @@ describe('connectRelay', () => {
   });
 
   it("a connector's token (mdrbc-) is refused here, before any connection", async () => {
-    reset();
+    await reset();
     const r = relays[0]!;
     const e = await openRelaySocket({ relays: [{ url: r.url, token: 'mdrbc-0123456789abcdef0123456789' }], name: 'x' }).catch((e: RelayConnectError) => e);
     assert.match((e as RelayConnectError).failures[0]!.message, /a connector's token \(mdrbc-…\), not a client token/);
@@ -279,7 +289,7 @@ describe('connectRelay', () => {
   });
 
   it('server-info: protocol too new or too old, not a relay, an HTTP error', async () => {
-    reset();
+    await reset();
     const r = relays[0]!;
     const one = async (): Promise<string> =>
       openRelaySocket({ relays: [{ url: r.url, token: TOKEN }], name: 'x' }).then(
@@ -299,7 +309,7 @@ describe('connectRelay', () => {
   });
 
   it('addresses, tokens and names are checked before any connection', async () => {
-    reset();
+    await reset();
     const fail = async (url: string, token: string, name = 'prod-eu'): Promise<string> =>
       openRelaySocket({ relays: [{ url, token }], name }).then(
         () => 'connected',
@@ -329,7 +339,7 @@ describe('connectRelay', () => {
   });
 
   it('a relay that holds the upgrade times out, and the next one is tried', async () => {
-    reset();
+    await reset();
     const [hold, good] = relays as [FakeRelay, FakeRelay];
     hold.mode = { kind: 'hold' };
     const started = Date.now();
@@ -342,7 +352,7 @@ describe('connectRelay', () => {
   });
 
   it('never retried once open: a relay that closes at once ends the stream, the next is not asked', async () => {
-    reset();
+    await reset();
     const [first, second] = relays as [FakeRelay, FakeRelay];
     first.mode = { kind: 'ws', take: (ws) => ws.close(1000) };
     const stream = await connectRelay({ relays: [first, second].map((r) => ({ url: r.url, token: TOKEN })), name: 'x' });
@@ -352,7 +362,7 @@ describe('connectRelay', () => {
   });
 
   it('a close with another code than 1000/1001/1005 is an error, not a clean end', async () => {
-    reset();
+    await reset();
     const r = relays[0]!;
     for (const code of [1011, 1008, 4001]) {
       r.mode = { kind: 'ws', take: (ws) => ws.close(code) };
@@ -368,7 +378,7 @@ describe('connectRelay', () => {
   });
 
   it("a relay that picks the offered token as subprotocol is refused, and the token isn't shown", async () => {
-    reset();
+    await reset();
     const [bad, good] = relays as [FakeRelay, FakeRelay];
     bad.pickToken = true;
     try {
@@ -392,7 +402,7 @@ describe('connectRelay', () => {
   });
 
   it('relay addresses in any case, with a path, or ws:/ with one slash, reach the same endpoints', async () => {
-    reset();
+    await reset();
     const r = relays[0]!;
     const port = r.port;
     assert.deepEqual(relayBases('WSS://Relay.Example.NET/'), { ws: 'wss://relay.example.net', http: 'https://relay.example.net' });
@@ -409,8 +419,24 @@ describe('connectRelay', () => {
   });
 
   it('a 1 MiB write goes in frames of at most 64 KiB and comes back whole; end closes with 1000', async () => {
-    reset();
+    await reset();
     const r = relays[0]!;
+    // This connection's own frames and close: the relay's shared lists may still get the closes
+    // of earlier tests' connections (a terminated one comes as 1006), later on some systems.
+    const frames: number[] = [];
+    let closed: { code: number; bytes: number } | undefined;
+    r.mode = {
+      kind: 'ws',
+      take: (server) => {
+        let bytes = 0;
+        server.on('message', (b: Buffer) => {
+          frames.push(b.length);
+          bytes += b.length;
+          server.send(b);
+        });
+        server.on('close', (code) => (closed = { code, bytes }));
+      },
+    };
     const { ws } = await openRelaySocket({ relays: [{ url: r.url, token: TOKEN }], name: 'x' });
     const d = relayDuplex(ws);
     const data = Buffer.alloc(1 << 20);
@@ -420,15 +446,37 @@ describe('connectRelay', () => {
     d.write(data);
     await until('the echo', () => back.reduce((n, b) => n + b.length, 0) >= data.length);
     assert.ok(Buffer.concat(back).equals(data));
-    assert.ok(Math.max(...r.frames) <= RELAY_CHUNK, `largest frame ${Math.max(...r.frames)}`);
-    assert.equal(r.frames.length, 16);
+    assert.ok(Math.max(...frames) <= RELAY_CHUNK, `largest frame ${Math.max(...frames)}`);
+    assert.equal(frames.length, 16);
     d.end();
-    await until('the close', () => r.closes.length === 1);
-    assert.deepEqual(r.closes, [1000]);
+    await until('the close', () => closed !== undefined);
+    assert.deepEqual(closed, { code: 1000, bytes: data.length });
+  });
+
+  it('end() right after a write: every byte reaches the relay before the close with 1000', async () => {
+    await reset();
+    const r = relays[0]!;
+    let closed: { code: number; bytes: number } | undefined;
+    r.mode = {
+      kind: 'ws',
+      take: (server) => {
+        let bytes = 0;
+        server.on('message', (b: Buffer) => (bytes += b.length));
+        server.on('close', (code) => (closed = { code, bytes }));
+      },
+    };
+    const { ws } = await openRelaySocket({ relays: [{ url: r.url, token: TOKEN }], name: 'x' });
+    const d = relayDuplex(ws);
+    d.resume();
+    const total = 8 << 20;
+    for (let n = 0; n < total; n += 1 << 20) d.write(Buffer.alloc(1 << 20, 3));
+    d.end();
+    await until('the close', () => closed !== undefined, 30_000);
+    assert.deepEqual(closed, { code: 1000, bytes: total });
   });
 
   it('backpressure both ways: writes wait for a relay that stopped reading; a reader that stops pauses the relay', async () => {
-    reset();
+    await reset();
     const r = relays[0]!;
     let server: WebSocket | undefined;
     r.mode = { kind: 'ws', take: (ws) => ((server = ws), ws.pause()) };
@@ -462,7 +510,7 @@ describe('connectRelay', () => {
   });
 
   it('a text frame from the relay is an error', async () => {
-    reset();
+    await reset();
     const r = relays[0]!;
     r.mode = { kind: 'ws', take: (ws) => ws.send('hello') };
     const { ws } = await openRelaySocket({ relays: [{ url: r.url, token: TOKEN }], name: 'x' });
@@ -480,7 +528,8 @@ describe('md-runbook relay-connect', () => {
     dead = await deadPort();
   });
   after(() => Promise.all(relays.map((r) => r.stop())));
-  const reset = (): void => {
+  const reset = async (): Promise<void> => {
+    await Promise.all(relays.map((r) => r.settle()));
     for (const r of relays) {
       r.seen = [];
       r.closes = [];
@@ -491,7 +540,7 @@ describe('md-runbook relay-connect', () => {
   };
 
   it('usage errors exit 2, before any connection; there is no --token', async () => {
-    reset();
+    await reset();
     const r = relays[0]!.url;
     const cases: [string[], RegExp, NodeJS.ProcessEnv?][] = [
       [['--name', 'x', '--token-file', 'f'], /missing --relay/],
@@ -523,7 +572,7 @@ describe('md-runbook relay-connect', () => {
   });
 
   it('stdin is read only once the relay is open; stdin end closes with 1000 and exits 0', async () => {
-    reset();
+    await reset();
     const [r] = relays as [FakeRelay];
     let open: (() => void) | undefined;
     r.mode = {
@@ -549,7 +598,7 @@ describe('md-runbook relay-connect', () => {
   });
 
   it('the relay closing the connection: exit 0 for 1000/1001/no code, 255 for any other close or a cut', async () => {
-    reset();
+    await reset();
     const [r] = relays as [FakeRelay];
     for (const close of [(ws: WebSocket) => ws.close(1000), (ws: WebSocket) => ws.close(1001), (ws: WebSocket) => ws.close()]) {
       r.mode = { kind: 'ws', take: (ws) => ws.send(Buffer.from('bye'), () => close(ws)) };
@@ -571,7 +620,7 @@ describe('md-runbook relay-connect', () => {
   });
 
   it('a text frame: exit 255, and nothing after it reaches stdout', async () => {
-    reset();
+    await reset();
     const [r] = relays as [FakeRelay];
     r.mode = {
       kind: 'ws',
@@ -588,7 +637,7 @@ describe('md-runbook relay-connect', () => {
   });
 
   it('every relay failing: exit 255, one line per relay', async () => {
-    reset();
+    await reset();
     const [a, b] = relays as [FakeRelay, FakeRelay];
     a.mode = { kind: 'refuse', status: 503 };
     b.mode = { kind: 'refuse', status: 410 };
@@ -604,7 +653,7 @@ describe('md-runbook relay-connect', () => {
   });
 
   it('token files: one for all relays or one per relay, trimmed; a warning when others can read one (POSIX)', async () => {
-    reset();
+    await reset();
     const [a, b] = relays as [FakeRelay, FakeRelay];
     a.mode = { kind: 'refuse', status: 503 };
     b.mode = { kind: 'ws', take: (ws) => ws.close(1000) };
@@ -614,14 +663,14 @@ describe('md-runbook relay-connect', () => {
     assert.equal(await relayConnectCommand(['--relay', a.url, '--relay', b.url, '--name', 'x', '--token-file', fa, '--token-file', fb], io), 0);
     assert.deepEqual([a.seen[0]!.token, b.seen[0]!.token], ['token-of-relay-a-0123456789', 'token-of-relay-b-0123456789']);
     if (process.platform !== 'win32') assert.equal(io.err(), '', 'no warning for 0600');
-    reset();
+    await reset();
     b.mode = { kind: 'ws', take: (ws) => ws.close(1000) };
     const io2 = testIo({ env: { MDRB_RELAY_TOKEN: 'the-file-wins-over-the-env-x' } });
     assert.equal(await relayConnectCommand(['--relay', b.url, '--name', 'x', '--token-file', fa], io2), 0);
     assert.equal(b.seen[0]!.token, 'token-of-relay-a-0123456789');
     // Group- or world-readable (Windows reports 0666 for any writable file: tested as POSIX).
     const open = tokenFile('open', 'token-of-relay-a-0123456789', 0o644);
-    reset();
+    await reset();
     b.mode = { kind: 'ws', take: (ws) => ws.close(1000) };
     const io3 = testIo();
     assert.equal(await relayConnectCommand(['--relay', b.url, '--name', 'x', '--token-file', open], io3), 0);
@@ -632,7 +681,7 @@ describe('md-runbook relay-connect', () => {
   });
 
   it('backpressure: stdin waits while much is queued towards a relay that stopped reading', async () => {
-    reset();
+    await reset();
     const [r] = relays as [FakeRelay];
     let server: WebSocket | undefined;
     r.mode = { kind: 'ws', take: (ws) => ((server = ws), ws.pause()) };
@@ -659,7 +708,7 @@ describe('md-runbook relay-connect', () => {
   });
 
   it('backpressure: the relay is paused while stdout is full; nothing lost', async () => {
-    reset();
+    await reset();
     const [r] = relays as [FakeRelay];
     const total = 32 << 20;
     let sent = 0;
