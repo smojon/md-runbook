@@ -257,6 +257,9 @@ options:
   them.
 - `PerSourceMaxStartups 3`: at most 3 connections from one address wait for their login at
   once. Through our relay each client has an address of its own.
+- Through `kubectl port-forward`, everyone is 127.0.0.1. A refused login there keeps its slot
+  while the port-forward runs: after 3, sshd drops the next connection, and the port-forward
+  ends. Start it again.
 - Through the relay, `relay-connect` holds at most `MDRB_RELAY_MAX_SESSIONS` sessions at once
   (16 by default, up to 1024). It refuses the next one: the client sees HTTP 503.
 

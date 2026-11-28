@@ -87,11 +87,23 @@ keys() {
   k rollout restart deployment/md-runbook-ops
   k rollout status deployment/md-runbook-ops --timeout=180s
   pod=$(running_pod)
-  k port-forward "pod/$pod" "$p:2222" > "$work/pf-$p.log" 2>&1 &
-  listening "$p"
-  port=$p
+  forward "$p"
   snap
   grep 'md-runbook-ops:' pod.log || true
+}
+# forward PORT: a new port-forward of the ops pod's sshd to PORT, the previous one ended. Ending
+# it also ends the connections it still held open to sshd: a refused login through it keeps its
+# unauthenticated slot (PerSourceMaxStartups 3, all from 127.0.0.1) while the port-forward lives.
+pf_pid=
+forward() {
+  if [ -n "$pf_pid" ]; then
+    kill "$pf_pid" 2>/dev/null || true
+    wait "$pf_pid" 2>/dev/null || true
+  fi
+  k port-forward "pod/$pod" "$1:2222" > "$work/pf-$1.log" 2>&1 &
+  pf_pid=$!
+  listening "$1"
+  port=$1
 }
 # The ops pod's log in pod.log (a file: grep -q on a pipe can end it early, under pipefail).
 snap() { k logs "$pod" -c ops > "$work/pod.log"; }
@@ -131,23 +143,23 @@ login_ok() {
   return 1
 }
 ok() { login_ok "$1" "$1" "$1-cert.pub" || fail "$2: no session"; echo "ok: $2: logs in"; }
-# refused NAME WHAT [KEY_ONLY]: sshd refuses the login (Permission denied). The image's sshd lets 3
-# connections from one address wait for their login (PerSourceMaxStartups 3), for 30 s
-# (LoginGraceTime). Refused logins through the port-forward can hold their slot that long (the
-# port-forward may keep sshd's side open after ssh left): then sshd drops the next connection
-# before the login, and the try is repeated once the slots are free.
+# refused NAME WHAT [KEY_ONLY]: sshd refuses the login (Permission denied). Each through a new
+# port-forward (forward): the refused logins before it would otherwise still hold their slots
+# (run 46174044427: "drop connection #3 ... Maxstartups" on the fourth). A miss is tried again,
+# with ssh's errors and the end of the pod's log.
 refused() {
   for try in 1 2 3; do
+    forward "$port"
     if [ -n "${3:-}" ]; then
       login "$1" "$1" && fail "$2: a session"
     else
       login "$1" "$1" "$1-cert.pub" && fail "$2: a session"
     fi
     grep -q 'Permission denied' "$work/$1.err" && { echo "ok: $2: refused"; return 0; }
-    echo "note: $2 (try $try): no answer from sshd's login (its per-address slots?), again in 31 s" >&2
+    echo "note: $2 (try $try): not refused by sshd, again in 10 s" >&2
     cat "$work/$1.err" >&2
     k logs "$pod" -c ops --tail=10 >&2 || true
-    sleep 31
+    sleep 10
   done
   fail "$2: not refused by sshd"
 }

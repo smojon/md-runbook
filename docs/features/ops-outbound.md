@@ -393,7 +393,8 @@ Once every client goes through the relays:
 
 Nothing falls back by itself: a fallback would be an open port. A cluster admin opens one way in:
 - **`kubectl port-forward`**, as in [Close the inbound path](#close-the-inbound-path). It works
-  with `ingress: []`: the kubelet connects inside the pod.
+  with `ingress: []`: the kubelet connects inside the pod. After 3 refused logins through it,
+  start it again ([before the login](../../apps/ops/README.md#in-a-cluster)).
 - **Or a LoadBalancer for your addresses only,** then the same range in the ingress policy:
 
   ```sh
