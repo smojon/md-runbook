@@ -2893,6 +2893,7 @@
     "@md-runbook/core": "*",
     "@types/node": "^20.19.43",
     "@types/vscode": "^1.85.0",
+    "@types/ws": "8.18.2",
     "@vscode/codicons": "0.0.46-24",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.9.2",

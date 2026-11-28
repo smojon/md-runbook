@@ -14,12 +14,19 @@
     "./node": {
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
+    },
+    "./relay": {
+      "types": "./dist/relay.d.ts",
+      "default": "./dist/relay.js"
     }
   },
   "typesVersions": {
     "*": {
       "node": [
         "dist/node.d.ts"
+      ],
+      "relay": [
+        "dist/relay.d.ts"
       ]
     }
   },
@@ -30,6 +37,7 @@
     "@md-runbook/core": "*",
     "@microsoft/dev-tunnels-ssh": "3.12.42",
     "@microsoft/dev-tunnels-ssh-keys": "3.12.42",
-    "buffer": "6.0.3"
+    "buffer": "6.0.3",
+    "ws": "8.23.0"
   }
 }

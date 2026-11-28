@@ -7,6 +7,10 @@ const watch = process.argv.includes('--watch');
 // The shared core and the SSH client are bundled from their sources, so this works without building them first
 // (the GitHub Action runs only this script).
 const alias = { '@md-runbook/core': './packages/core/src', '@md-runbook/ssh': './packages/ssh/src' };
+// ws (the relay's pairing mode) is bundled, as everything else: the extension is packaged without
+// node_modules (vsce --no-dependencies). Its optional native speed-ups stay out: ws loads them in a
+// try/catch and works without them.
+const wsOptional = ['bufferutil', 'utf-8-validate'];
 
 const builds = [
   {
@@ -17,19 +21,21 @@ const builds = [
     format: 'cjs',
     target: 'node20',
     // node-rsa: the SSH library's RSA key generation on old Node only (never called: no RSA keys are made).
-    external: ['vscode', 'node-rsa'],
+    external: ['vscode', 'node-rsa', ...wsOptional],
     alias,
     sourcemap: true,
     minify: !watch,
   },
   {
-    // The command-line runner (md-runbook run file.md): @md-runbook/core only, no vscode.
+    // The command-line runner (md-runbook run file.md): @md-runbook/core, and ws for relay-connect
+    // (@md-runbook/ssh/relay, without the SSH library); no vscode.
     entryPoints: ['src/cli/main.ts'],
     outfile: 'out/dist/cli.js',
     bundle: true,
     platform: 'node',
     format: 'cjs',
     target: 'node20',
+    external: wsOptional,
     banner: { js: '#!/usr/bin/env node' },
     alias,
     define: { MD_RUNBOOK_VERSION: JSON.stringify(require('../package.json').version) },

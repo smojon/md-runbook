@@ -315,6 +315,56 @@ A gate event is a JSON line. `audit` reads it:
 Nowhere else. Other programs write text they don't control into the same log, such as
 `sshd: …` lines. An event after such text is skipped, not read.
 
+## SSH through the relay
+
+An ops host can be [outbound only](ops-outbound.md): it opens no port and dials out to our
+[relay](../../apps/relay/README.md) instead (pairing mode). `md-runbook relay-connect` is the
+`ProxyCommand` that takes ssh there:
+
+```sshconfig
+Host ops-prod
+  User ops
+  HostKeyAlias ops-prod
+  ProxyCommand md-runbook relay-connect --relay wss://relay1.example.net --relay wss://relay2.example.net --name prod-eu --token-file ~/.config/md-runbook/relay-token
+```
+
+Then `ssh ops-prod`. SSH runs end to end: the relay sees only encrypted traffic.
+
+| Option of `relay-connect` | Meaning |
+| --- | --- |
+| `--relay URL` | A relay, `wss://…` (`ws://` only to `localhost` or `127.0.0.1`). Repeatable |
+| `--name NAME` | The host's name at the relay: `a-z`, `0-9` and `-` |
+| `--token-file FILE` | The relay token: once for all relays, or once per `--relay` in the same order. `~/` is your home folder |
+
+- **Relays** are tried in order: the next one on a network error, a timeout (20 s) or a
+  refusal. Once connected, nothing is retried.
+- **Refusals** are named on stderr, such as
+  `HTTP 503 (ops host prod-eu not connected to this relay)`.
+- **The token** is read from `--token-file`, else from `MDRB_RELAY_TOKEN`. There is no
+  `--token`: other users of the machine can read command lines.
+- **The token file:** on Linux and macOS, one that others can read gets a warning
+  (`chmod 600` it). It holds a client token: a connector's token (`mdrbc-…`) is refused.
+- **Exit code:** `0` when the connection ended, `2` for wrong usage. `255` when no relay
+  connected or the connection failed: stderr says why, one line per relay.
+- **Host keys:** `HostKeyAlias` names the host in `known_hosts`, so the key is pinned to the
+  host, not to the relay. Never set `StrictHostKeyChecking no`: a relay or connector in the
+  wrong hands could then pose as your host. Check the key the first time: the ops pod logs its
+  fingerprint.
+- **A private CA** for the relay's certificate: set `NODE_EXTRA_CA_CERTS=ca.pem`. Node.js
+  checks certificates against its own list, not the system's.
+
+### On Windows
+
+Windows' OpenSSH starts a `ProxyCommand` without a shell (`CreateProcessW`). npm's
+`md-runbook.cmd` may then not start. Use `cmd` or Node.js itself:
+
+```sshconfig
+ProxyCommand cmd /d /c md-runbook relay-connect --relay wss://relay1.example.net --name prod-eu --token-file ~/.config/md-runbook/relay-token
+ProxyCommand "C:\Program Files\nodejs\node.exe" C:\Users\me\AppData\Roaming\npm\node_modules\md-runbook\cli.js relay-connect --relay wss://relay1.example.net --name prod-eu --token-file ~/.config/md-runbook/relay-token
+```
+
+Not yet tested in CI on Windows.
+
 ## QR codes and labels
 
 `md-runbook qr file.md` writes `file.qr.svg`, a QR code that opens the runbook in the app

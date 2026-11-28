@@ -5,6 +5,9 @@ Runs md-runbook cells in one persistent shell on a remote host over SSH. It is p
 in Node, in browsers (through the relay) and in React Native. The caller brings the transport;
 `@md-runbook/ssh/node` has a TCP one.
 
+For an ops host that only dials out to the relay (pairing mode), `@md-runbook/ssh/node` has
+`connectRelay({ relays: [{ url: 'wss://relay.example.net', token }], name: 'prod-eu' })`.
+
 ```ts
 import { RemoteSession, generateKey, hostKeyId, publicKeyLine } from '@md-runbook/ssh';
 import { connectTcp } from '@md-runbook/ssh/node';
