@@ -2,7 +2,8 @@
  * Remote hosts in VS Code, the parts without vscode (unit-tested): the `mdRunbook.hosts` list and
  * its checks, `~/.ssh/config` entries offered as candidates, groups, where a cell runs (its
  * `host=`, or the practice host), and a group run's output. As the app has them (apps/mobile
- * src/hosts/store.ts, RunbookView.tsx): names compare case-insensitively.
+ * src/hosts/store.ts, RunbookView.tsx): names compare case-insensitively. And the relays
+ * (`mdRunbook.relays`) that hosts with `relay` reach through (docs/design/relay-pairing.md).
  */
 
 import type { CellChecks } from '@md-runbook/core/checks';
@@ -15,6 +16,11 @@ export interface HostEntry {
   user: string;
   /** A customer, a site, a team: Run on a Group runs a cell on each host of one. */
   group?: string;
+  /**
+   * The host's name at the relays of `mdRunbook.relays`: reached through them (pairing mode), not
+   * at hostname:port. hostname:port still names its host key's pin.
+   */
+  relay?: string;
 }
 
 /** What the server runs, learnt on the first connection (as in the app). */
@@ -23,7 +29,7 @@ export type HostPlatform = 'posix' | 'windows';
 const NAME_MAX = 64;
 
 /** Problems with one host, one line each; [] when it can be saved. `others`: the other hosts' names. */
-export function hostProblems(h: { name?: unknown; hostname?: unknown; port?: unknown; user?: unknown; group?: unknown }, others: readonly string[] = []): string[] {
+export function hostProblems(h: { name?: unknown; hostname?: unknown; port?: unknown; user?: unknown; group?: unknown; relay?: unknown }, others: readonly string[] = []): string[] {
   const p: string[] = [];
   const name = typeof h.name === 'string' ? h.name.trim() : '';
   if (name === '') p.push('name: missing');
@@ -39,6 +45,9 @@ export function hostProblems(h: { name?: unknown; hostname?: unknown; port?: unk
   if (user === '') p.push('user: missing');
   else if (user.startsWith('-') || /\s/.test(user) || user.length > 64) p.push('user: one word, not starting with -');
   if (h.group !== undefined && (typeof h.group !== 'string' || /[\r\n\t]/.test(h.group) || h.group.length > NAME_MAX)) p.push('group: one line of text');
+  if (h.relay !== undefined && (typeof h.relay !== 'string' || (h.relay.trim() !== '' && !RELAY_HOST_NAME.test(h.relay.trim())))) {
+    p.push("relay: the host's name at the relay: a-z, 0-9 and -, up to 63, no capitals");
+  }
   return p;
 }
 
@@ -53,20 +62,29 @@ export function readHosts(raw: unknown): { hosts: HostEntry[]; problems: string[
     const bad = hostProblems(h, hosts.map((x) => x.name));
     if (bad.length > 0) return void problems.push(`host ${i + 1}${typeof h.name === 'string' && h.name.trim() ? ` (${h.name.trim()})` : ''}: ${bad.join('; ')}`);
     const group = typeof h.group === 'string' ? h.group.trim() : '';
+    const relay = typeof h.relay === 'string' ? h.relay.trim() : '';
     hosts.push({
       name: (h.name as string).trim(),
       hostname: (h.hostname as string).trim(),
       port: (h.port as number | undefined) ?? 22,
       user: (h.user as string).trim(),
       ...(group ? { group } : {}),
+      ...(relay ? { relay } : {}),
     });
   });
   return { hosts, problems };
 }
 
-/** As the setting stores it (port 22 and an empty group left out). */
+/** As the setting stores it (port 22, an empty group and no relay left out). */
 export function hostSetting(h: HostEntry): Record<string, string | number> {
-  return { name: h.name, hostname: h.hostname, ...(h.port !== 22 ? { port: h.port } : {}), user: h.user, ...(h.group ? { group: h.group } : {}) };
+  return {
+    name: h.name,
+    hostname: h.hostname,
+    ...(h.port !== 22 ? { port: h.port } : {}),
+    user: h.user,
+    ...(h.group ? { group: h.group } : {}),
+    ...(h.relay ? { relay: h.relay } : {}),
+  };
 }
 
 export function findHost(hosts: readonly HostEntry[], name: string | undefined): HostEntry | undefined {
@@ -80,6 +98,9 @@ export const hostLabel = (h: HostEntry): string => `${h.user}@${h.hostname}${h.p
 
 /** The account a cell runs as, the way questions name it: `user@NAME`. */
 export const accountLabel = (h: HostEntry): string => `${h.user}@${h.name}`;
+
+/** How Hosts… describes a host: its account, group and relay. */
+export const hostDescription = (h: HostEntry): string => `${hostLabel(h)}${h.group ? ` · ${h.group}` : ''}${h.relay ? ` · relay ${h.relay}` : ''}`;
 
 /** Where a host key is pinned: the server's address (another address may be another server). */
 export const pinKeyOf = (h: Pick<HostEntry, 'hostname' | 'port'>): string => `${h.hostname.toLowerCase()}:${h.port}`;
@@ -264,4 +285,95 @@ export interface RemotePlan {
 /** How the status line and on= name where a run went. */
 export function remoteLabel(r: Pick<RemotePlan, 'hosts' | 'group'>): string {
   return r.group !== undefined ? `group ${r.group}` : r.hosts.map((h) => h.name).join(', ');
+}
+
+// ---- relays (mdRunbook.relays): hosts that only dial out, reached by their name at a relay ----
+
+/** A host's name at a relay: as RELAY_NAME in packages/ssh/src/relay.ts (a test holds them equal). */
+export const RELAY_HOST_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+/** Relays tried in order: two cover one being down or replaced. */
+export const MAX_RELAYS = 2;
+/** The relay refuses shorter tokens (apps/relay). */
+export const RELAY_TOKEN_MIN = 24;
+
+export interface RelaySetting {
+  url: string;
+}
+
+/**
+ * A relay address as one key (its token's place in secret storage, duplicates): wss:// or ws://,
+ * the host in lower case, no default port, no trailing slash. As relayBases' ws in relay.ts.
+ */
+export function relayKey(url: string): string {
+  const u = new URL(url.trim());
+  const secure = u.protocol === 'wss:' || u.protocol === 'https:';
+  return `${secure ? 'wss' : 'ws'}://${u.host}${u.pathname.replace(/\/+$/, '')}`;
+}
+
+/**
+ * The setting's relays that can be used (at most MAX_RELAYS, in order), and why the others can't.
+ * `urlProblem`: relayUrlProblem of @md-runbook/ssh (passed in: that module loads with the SSH client).
+ */
+export function readRelays(raw: unknown, urlProblem: (url: string) => string | undefined): { relays: RelaySetting[]; problems: string[] } {
+  const relays: RelaySetting[] = [];
+  const problems: string[] = [];
+  if (!Array.isArray(raw)) return { relays, problems: raw === undefined || raw === null ? [] : ['mdRunbook.relays: expected a list'] };
+  raw.forEach((item: unknown, i) => {
+    const url = typeof item === 'object' && item !== null && typeof (item as { url?: unknown }).url === 'string' ? ((item as { url: string }).url).trim() : undefined;
+    if (url === undefined) return void problems.push(`relay ${i + 1}: expected { "url": "wss://…" }`);
+    const bad = urlProblem(url);
+    if (bad) return void problems.push(`relay ${i + 1} (${url}): ${bad}`);
+    if (relays.some((r) => relayKey(r.url) === relayKey(url))) return void problems.push(`relay ${i + 1} (${url}): listed twice`);
+    if (relays.length >= MAX_RELAYS) return void problems.push(`relay ${i + 1} (${url}): at most ${MAX_RELAYS} relays, the others are left out`);
+    relays.push({ url });
+  });
+  return { relays, problems };
+}
+
+/**
+ * Why a typed relay token can't be kept, or undefined. `tokenProblem`: relayTokenProblem of
+ * @md-runbook/ssh (RFC 7230 token characters, no connector token); the relay's minimum length on top.
+ */
+export function relayTokenInputProblem(token: string, tokenProblem: (token: string) => string | undefined): string | undefined {
+  const t = token.trim();
+  return tokenProblem(t) ?? (t.length < RELAY_TOKEN_MIN ? `at least ${RELAY_TOKEN_MIN} characters: the relay refuses shorter tokens` : undefined);
+}
+
+/** How md-runbook reaches a host: TCP to hostname:port, through the relays by its name, or not (and why). */
+export type HostRoute =
+  | { kind: 'tcp'; hostname: string; port: number }
+  | { kind: 'relay'; name: string; relays: { url: string; token: string }[] }
+  | { kind: 'error'; error: string; fix: { setToken: string } | 'settings' };
+
+/**
+ * The route to a host. A host with `relay` goes through every relay of the setting, in order; it
+ * needs at least one, each with its token. `tokens`: by relayKey. Never TCP for a relay host:
+ * an outbound-only host has no port to reach, and its hostname is only its pin's name.
+ */
+export function hostRoute(
+  host: Pick<HostEntry, 'name' | 'hostname' | 'port' | 'relay'>,
+  relays: readonly RelaySetting[],
+  tokens: ReadonlyMap<string, string>,
+  problems: readonly string[] = [],
+): HostRoute {
+  if (!host.relay) return { kind: 'tcp', hostname: host.hostname, port: host.port };
+  if (relays.length === 0) {
+    const why = problems.length > 0 ? ` (${problems[0]})` : '';
+    return { kind: 'error', error: `${host.name} goes through a relay, but no relay is set${why}: add one to mdRunbook.relays.`, fix: 'settings' };
+  }
+  const out: { url: string; token: string }[] = [];
+  for (const r of relays) {
+    const token = tokens.get(relayKey(r.url));
+    if (!token) return { kind: 'error', error: `No token for the relay ${r.url}: md-runbook: Set Relay Token…`, fix: { setToken: r.url } };
+    out.push({ url: r.url, token });
+  }
+  return { kind: 'relay', name: host.relay, relays: out };
+}
+
+/** The transport a session dials for a route (each connect, also a reconnect for more keys). */
+export function dialerOf<S>(
+  route: Exclude<HostRoute, { kind: 'error' }>,
+  connect: { tcp: (hostname: string, port: number) => Promise<S>; relay: (o: { relays: { url: string; token: string }[]; name: string }) => Promise<S> },
+): () => Promise<S> {
+  return route.kind === 'relay' ? () => connect.relay({ relays: route.relays, name: route.name }) : () => connect.tcp(route.hostname, route.port);
 }

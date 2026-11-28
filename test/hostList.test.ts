@@ -1,23 +1,32 @@
 /** Remote hosts in VS Code, the parts without vscode (src/hostList.ts). */
 import { strict as assert } from 'node:assert';
 import { describe, it } from 'node:test';
+import { RELAY_NAME, relayBases, relayTokenProblem, relayUrlProblem } from '@md-runbook/ssh/relay';
 import {
   HostEntry,
+  MAX_RELAYS,
+  RELAY_HOST_NAME,
   cellTarget,
+  dialerOf,
   findHost,
   groupFooter,
   groupHeader,
   groupMembers,
   groupResult,
+  hostDescription,
   hostGroups,
   hostLabel,
   hostProblems,
+  hostRoute,
   hostSetting,
   osAllows,
   parseSshConfig,
   pinKeyOf,
   practiceChoice,
   readHosts,
+  readRelays,
+  relayKey,
+  relayTokenInputProblem,
   remoteEnv,
   remoteLabel,
 } from '../src/hostList';
@@ -188,5 +197,118 @@ describe('hosts: a group run', () => {
     assert.equal(groupResult('eu', [{ host: web1, exit: 'skipped', text: '' }]).exitCode, 1);
     assert.equal(remoteLabel({ hosts: [web1, web2], group: 'eu' }), 'group eu');
     assert.equal(remoteLabel({ hosts: [lab] }), 'lab');
+  });
+});
+
+describe('hosts: through a relay', () => {
+  const ops: HostEntry = { name: 'ops-prod', hostname: 'ops-prod.internal', port: 2222, user: 'ops', relay: 'prod-eu' };
+  const r1 = { url: 'wss://relay1.example.net' };
+  const r2 = { url: 'wss://relay2.example.net/' };
+  const TOKEN = 'mdrb-client-token-0123456789abcdef';
+
+  it("a host's relay name: as the relay's, kept and stored; a bad one says why", () => {
+    assert.equal(RELAY_HOST_NAME.source, RELAY_NAME.source);
+    const { hosts: got, problems } = readHosts([
+      { name: 'ops-prod', hostname: 'ops-prod.internal', port: 2222, user: 'ops', relay: ' prod-eu ' },
+      { name: 'b', hostname: 'h', user: 'u', relay: 'Prod' },
+      { name: 'c', hostname: 'h', user: 'u', relay: '-x' },
+      { name: 'd', hostname: 'h', user: 'u', relay: 'a'.repeat(64) },
+      { name: 'e', hostname: 'h', user: 'u', relay: 7 },
+      { name: 'f', hostname: 'h', user: 'u', relay: '' },
+    ]);
+    assert.deepEqual(got, [ops, { name: 'f', hostname: 'h', port: 22, user: 'u' }]);
+    assert.equal(problems.length, 4);
+    for (const p of problems) assert.match(p, /relay: the host's name at the relay: a-z, 0-9 and -, up to 63, no capitals/);
+    assert.deepEqual(hostProblems({ name: 'a', hostname: 'h', user: 'u', relay: 'a'.repeat(63) }), []);
+    assert.deepEqual(hostSetting(ops), { name: 'ops-prod', hostname: 'ops-prod.internal', port: 2222, user: 'ops', relay: 'prod-eu' });
+    assert.equal(hostDescription(ops), 'ops@ops-prod.internal:2222 · relay prod-eu');
+    assert.equal(hostDescription(web1), 'ops@web1.example.net · eu');
+    // The pin stays the host's address: going through a relay, or leaving it, keeps it.
+    const direct: HostEntry = { ...ops };
+    delete direct.relay;
+    assert.equal(pinKeyOf(ops), pinKeyOf(direct));
+  });
+
+  it('relays: wss:// only (ws:// to this machine), at most two, each once', () => {
+    assert.deepEqual(readRelays(undefined, relayUrlProblem), { relays: [], problems: [] });
+    assert.deepEqual(readRelays('wss://x', relayUrlProblem).problems, ['mdRunbook.relays: expected a list']);
+    const { relays, problems } = readRelays(
+      [r1, { url: 'ws://relay.example.net' }, 'wss://x', { url: 'https://user@relay.example.net' }, { url: 'WSS://RELAY1.example.net:443/' }, r2, { url: 'ws://127.0.0.1:8022' }],
+      relayUrlProblem,
+    );
+    assert.deepEqual(relays, [r1, r2]);
+    assert.equal(relays.length, MAX_RELAYS);
+    assert.deepEqual(problems, [
+      'relay 2 (ws://relay.example.net): needs wss:// (ws:// only to localhost or 127.0.0.1)',
+      'relay 3: expected { "url": "wss://…" }',
+      'relay 4 (https://user@relay.example.net): not a relay address',
+      'relay 5 (WSS://RELAY1.example.net:443/): listed twice',
+      'relay 7 (ws://127.0.0.1:8022): at most 2 relays, the others are left out',
+    ]);
+    assert.deepEqual(readRelays([{ url: 'ws://localhost:8022' }], relayUrlProblem).relays, [{ url: 'ws://localhost:8022' }]);
+  });
+
+  it("a relay's key: one per address however it is written, as the client dials it", () => {
+    assert.equal(relayKey('WSS://Relay1.Example.NET:443/'), 'wss://relay1.example.net');
+    assert.equal(relayKey('https://relay1.example.net'), 'wss://relay1.example.net');
+    assert.equal(relayKey(' ws://127.0.0.1:8022/r/ '), 'ws://127.0.0.1:8022/r');
+    for (const u of ['wss://relay1.example.net/', 'https://r.example.net:8443/a/', 'ws://localhost:9']) assert.equal(relayKey(u), relayBases(u).ws);
+  });
+
+  it('a typed token: client tokens only, of token characters, at least 24 long; never shown', () => {
+    assert.equal(relayTokenInputProblem(TOKEN, relayTokenProblem), undefined);
+    assert.equal(relayTokenInputProblem(` ${TOKEN} `, relayTokenProblem), undefined);
+    assert.match(relayTokenInputProblem('', relayTokenProblem)!, /empty/);
+    assert.match(relayTokenInputProblem('short-token', relayTokenProblem)!, /at least 24 characters/);
+    assert.match(relayTokenInputProblem('mdrbc-connector-token-0123456789', relayTokenProblem)!, /connector's token/);
+    const bad = relayTokenInputProblem('abc/def=ghi,0123456789abcdefgh', relayTokenProblem)!;
+    assert.match(bad, /punctuation/);
+    assert.doesNotMatch(bad, /abc|ghi/);
+    assert.match(relayTokenInputProblem('abc def 0123456789abcdefghijk', relayTokenProblem)!, /a space/);
+  });
+
+  it('the route: TCP without relay; through every relay, in order, with its token; else why not', () => {
+    const tokens = new Map([
+      [relayKey(r1.url), TOKEN],
+      [relayKey(r2.url), `${TOKEN}-2`],
+    ]);
+    assert.deepEqual(hostRoute(web2, [r1], tokens), { kind: 'tcp', hostname: '10.0.0.2', port: 2222 });
+    assert.deepEqual(hostRoute(ops, [r1, r2], tokens), {
+      kind: 'relay',
+      name: 'prod-eu',
+      relays: [
+        { url: r1.url, token: TOKEN },
+        { url: r2.url, token: `${TOKEN}-2` },
+      ],
+    });
+    assert.deepEqual(hostRoute(ops, [], tokens, ['relay 1 (ws://x): needs wss://']), {
+      kind: 'error',
+      error: 'ops-prod goes through a relay, but no relay is set (relay 1 (ws://x): needs wss://): add one to mdRunbook.relays.',
+      fix: 'settings',
+    });
+    // A relay without its token: named, with the fix; never TCP to hostname:port instead.
+    assert.deepEqual(hostRoute(ops, [r1, r2], new Map([[relayKey(r1.url), TOKEN]])), {
+      kind: 'error',
+      error: 'No token for the relay wss://relay2.example.net/: md-runbook: Set Relay Token…',
+      fix: { setToken: r2.url },
+    });
+  });
+
+  it('the transport: connectTcp for a TCP route, connectRelay with the relays and name for a relay one, at each connect', async () => {
+    const calls: string[] = [];
+    const connect = {
+      tcp: async (h: string, p: number): Promise<string> => (calls.push(`tcp ${h}:${p}`), 'tcp'),
+      relay: async (o: { relays: { url: string; token: string }[]; name: string }): Promise<string> => (
+        calls.push(`relay ${o.name} ${o.relays.map((r) => `${r.url}#${r.token.length}`).join(',')}`), 'relay'
+      ),
+    };
+    const tcp = dialerOf({ kind: 'tcp', hostname: 'h', port: 22 }, connect);
+    const relay = dialerOf({ kind: 'relay', name: 'prod-eu', relays: [{ url: r1.url, token: TOKEN }, { url: r2.url, token: TOKEN }] }, connect);
+    assert.deepEqual(calls, [], 'nothing dials before the session connects');
+    assert.equal(await tcp(), 'tcp');
+    assert.equal(await relay(), 'relay');
+    assert.equal(await relay(), 'relay');
+    const via = `relay prod-eu ${r1.url}#34,${r2.url}#34`;
+    assert.deepEqual(calls, ['tcp h:22', via, via]);
   });
 });

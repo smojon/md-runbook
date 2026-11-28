@@ -12,12 +12,14 @@ The SSH client is built in (no `ssh` program is started).
 
 **md-runbook: Hosts…** (Run ▾, Command Palette) lists them:
 
-- **Add Host…**: name, hostname, user, port, group.
+- **Add Host…**: name, hostname, user, port, group, relay.
 - **Add from ~/.ssh/config…**: picks a `Host` entry and fills in its address, port and user.
 - A host's **Edit…**, **Forget Host Key** and **Remove**.
 - **Copy md-runbook Public Key**: for a host's `~/.ssh/authorized_keys`.
 - **Key Certificate…**: a certificate from your CA for that key (see
   [Certificates](#certificates)).
+- **Set Relay Token…** and **Clear Relay Token…**: for hosts behind a relay (see
+  [Through a relay](#through-a-relay)). Shown once a relay or such a host is set.
 
 They are kept in the user setting `mdRunbook.hosts`:
 
@@ -31,6 +33,60 @@ They are kept in the user setting `mdRunbook.hosts`:
 - User settings only: a workspace's settings can't add a host or point a name elsewhere.
 - Names compare whatever the case, as in the app.
 - A hostname or user that starts with `-` or has a space is refused.
+
+## Through a relay
+
+An [ops host that only dials out](ops-outbound.md) has no port to reach. Its connector keeps a
+connection to your [relay](../../apps/relay/README.md) (pairing mode), and VS Code reaches the
+host through the relay. SSH runs end to end: the relay sees only encrypted traffic.
+
+1. List your relays, at most 2, tried in order:
+
+   ```json
+   "mdRunbook.relays": [
+     { "url": "wss://relay1.example.net" },
+     { "url": "wss://relay2.example.net" }
+   ]
+   ```
+
+2. Give the host its name at the relays with `relay`:
+
+   ```json
+   "mdRunbook.hosts": [
+     { "name": "ops-prod", "hostname": "ops-prod", "port": 2222, "user": "ops", "relay": "prod-eu" }
+   ]
+   ```
+
+3. **md-runbook: Set Relay Token…** (Run ▾, Hosts…, Command Palette): paste the client token
+   from the relay's operator, once per relay.
+
+- `relay`: `a-z`, `0-9` and `-`, up to 63. **Add Host…** and **Edit…** ask for it too.
+- `url`: `wss://` only. `ws://` only to `localhost` or `127.0.0.1`, for tests.
+- `hostname` and `port` still name the host key's pin. Adding `relay` to a host, or taking it
+  off, keeps the trusted key. A different server behind the relay shows "changed" and nothing is
+  sent.
+- Tokens are kept in VS Code's secret storage, one per relay address. A connector's token
+  (`mdrbc-…`) is refused, as is one under 24 characters.
+- **Clear Relay Token…** removes one, also for a relay no longer listed.
+- User settings only: a workspace can't add a relay or point a host at one.
+- md-runbook sets no proxy of its own for relays. Not tested yet behind VS Code's `http.proxy`.
+
+What the errors mean:
+
+| Error | What to do |
+| --- | --- |
+| `goes through a relay, but no relay is set` | Add one to `mdRunbook.relays`. The error names a relay that was left out, and why. |
+| `No token for the relay …` | **Set Relay Token…**: its button opens it. |
+| `HTTP 401 (token refused)` | The token is wrong or revoked: set it again. |
+| `HTTP 403 (token not allowed for NAME …)` | The token doesn't cover this name: ask the relay's operator. |
+| `HTTP 503 (ops host NAME not connected to this relay)` | The host's connector is down, or uses other relays. |
+| `HTTP 504 (ops host NAME didn't answer)` | The connector didn't open the session within 10 s. |
+| `HTTP 429 (too many connections or failed tokens …)` | Wait, then try again. |
+| `this relay has no pairing mode` | The relay is too old, or pairing mode is off there. |
+
+- With two relays, the next one is tried on a network error, a timeout or a refusal. If both
+  fail, the error names each one's reason.
+- Once SSH has started, nothing is retried.
 
 ## Keys
 

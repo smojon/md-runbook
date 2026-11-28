@@ -6,7 +6,11 @@
  */
 import { strict as assert } from 'node:assert';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as net from 'node:net';
+import type { Duplex } from 'node:stream';
 import * as vscode from 'vscode';
+import { WebSocketServer } from 'ws';
 import { Test, closeAll, openRunbook, outputText, read, runCells, selectKernel, setConfig, step, waitForRun, writeFile } from './suite';
 
 export const tests: Test[] = [];
@@ -124,6 +128,87 @@ test('hosts: Run on a Group runs the cell on each host; an untrusted one is skip
     assert.match(saved, /check=ok/);
   } finally {
     await setConfig('hosts', undefined);
+    await closeAll();
+  }
+});
+
+/**
+ * A relay in pairing mode, as far as a client sees it (apps/relay): server-info with pair.v1, and
+ * /v1/connect?name= that refuses an unknown token (401) or name (503), else splices the WebSocket
+ * to the CI server, standing in for the connector.
+ */
+async function startRelay(token: string, name: string): Promise<{ url: string; seen: string[]; close: () => Promise<void> }> {
+  const seen: string[] = [];
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, handleProtocols: (p) => (p.has('mdrb-relay.v1') ? 'mdrb-relay.v1' : false) });
+  const server = http.createServer((req, res) => {
+    if (req.url === '/v1/server-info') res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ name: 'md-runbook-relay', protocol: 1, capabilities: ['ssh', 'pair.v1'] }));
+    else res.writeHead(404).end();
+  });
+  server.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
+    socket.on('error', () => undefined);
+    const url = new URL(req.url ?? '/', 'http://relay');
+    const offered = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map((p) => p.trim());
+    const asked = url.searchParams.get('name') ?? '';
+    seen.push(asked);
+    const refuse = (status: string): void => void socket.end(`HTTP/1.1 ${status}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
+    if (url.pathname !== '/v1/connect') return refuse('404 Not Found');
+    if (!offered.includes(`token.${token}`)) return refuse('401 Unauthorized');
+    if (asked !== name) return refuse('503 Service Unavailable');
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const tcp = net.connect(Number(port), host);
+      tcp.on('data', (b) => ws.send(b));
+      tcp.on('close', () => ws.close(1000));
+      tcp.on('error', () => ws.close(1011));
+      ws.on('message', (data: Buffer) => tcp.write(data));
+      ws.on('close', () => tcp.destroy());
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    url: `ws://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
+    seen,
+    close: async () => {
+      for (const c of wss.clients) c.terminate();
+      await new Promise<void>((r) => server.close(() => r()));
+    },
+  };
+}
+
+test('hosts: a host with relay goes through the relay; no token, or a name the relay lacks, says so', async () => {
+  await setUp();
+  const token = 'mdrb-ci-client-token-0123456789abcdef';
+  const relay = await startRelay(token, 'ci-ops');
+  // The CI server's address and pin: going through the relay keeps the trusted key.
+  const viaRelay = { name: 'ci-relay', hostname: host, port: Number(port), user, relay: 'ci-ops' };
+  await setConfig('relays', [{ url: relay.url }]);
+  await setConfig('hosts', [viaRelay]);
+  try {
+    const cell = (n: number): string => `\`\`\`bash host=ci-relay\necho "relay-${n} \${SSH_CONNECTION:+over-ssh}"\n\`\`\`\n`;
+    const uri = writeFile('hosts-relay.md', [1, 2, 3].map(cell).join('\n'));
+    const editor = await openRunbook(uri);
+    await hook('allow', editor.notebook.uri.toString(), 'ci-relay');
+    await selectKernel(editor);
+    const [a, b, c] = editor.notebook.getCells();
+    // No token yet: said, and nothing dialled.
+    await runCells(editor, 0, 1);
+    assert.equal(await waitForRun(a!, 60_000), false, outputText(a!));
+    assert.match(outputText(a!), /No token for the relay ws:\/\/127\.0\.0\.1:\d+: md-runbook: Set Relay Token/);
+    assert.deepEqual(relay.seen, []);
+    await hook('relayToken', relay.url, token);
+    await runCells(editor, 1, 2);
+    assert.equal(await waitForRun(b!, 60_000), true, outputText(b!));
+    assert.match(outputText(b!), /relay-2 over-ssh/);
+    assert.deepEqual(relay.seen, ['ci-ops']);
+    // A name no connector has: the relay's 503, named.
+    await setConfig('hosts', [{ ...viaRelay, relay: 'nobody-here' }]);
+    await runCells(editor, 2, 3);
+    assert.equal(await waitForRun(c!, 60_000), false, outputText(c!));
+    assert.match(outputText(c!), /HTTP 503 \(ops host nobody-here not connected to this relay\)/);
+  } finally {
+    await hook('relayToken', relay.url);
+    await setConfig('relays', undefined);
+    await setConfig('hosts', undefined);
+    await relay.close();
     await closeAll();
   }
 });

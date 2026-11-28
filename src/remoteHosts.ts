@@ -5,6 +5,8 @@
  *
  * - Keys: the SSH agent's, else md-runbook's own (SecretStorage). Nothing else.
  * - Host keys: pinned after a modal with the fingerprint; checked before any credential is sent.
+ * - Transport: TCP to hostname:port, or, for a host with `relay`, the relays of `mdRunbook.relays`
+ *   (pairing mode, tokens in SecretStorage). The pin stays hostname:port's either way.
  * - Output, checks, captures, redaction: the controller's, through the executor here.
  */
 
@@ -29,22 +31,30 @@ import {
   GroupPart,
   HostEntry,
   HostPlatform,
+  HostRoute,
+  RelaySetting,
   RemotePlan,
   SshConfigHost,
   cellTarget,
+  dialerOf,
   findHost,
   groupFooter,
   groupHeader,
   groupMembers,
   groupResult,
   hostGroups,
+  hostDescription,
   hostLabel,
   hostProblems,
+  hostRoute,
   hostSetting,
   parseSshConfig,
   pinKeyOf,
   practiceChoice,
   readHosts,
+  readRelays,
+  relayKey,
+  relayTokenInputProblem,
   remoteEnv,
 } from './hostList';
 import { caText, expiryWarning, keyIdText, principalsText, restrictionsText, validityText } from './keyCertificate';
@@ -61,6 +71,10 @@ const OWN_KEY = 'mdRunbook.hosts.key';
 const OWN_CERT = 'mdRunbook.hosts.keyCert';
 /** Servers allow about six login attempts: the agent's first plain keys, then md-runbook's own (certificates come on top). */
 const MAX_AGENT_KEYS = 5;
+/** A relay's client token, per relayKey(url). */
+const RELAY_TOKEN = 'mdRunbook.relays.token:';
+/** The relays with a token in secret storage (their relayKey): Clear Relay Token… lists them, also after a relay left the setting. */
+const RELAY_TOKENS_KEY = 'mdRunbook.relays.tokens';
 /** Bigger than any certificate a CA issues: a file over this is not read. */
 const MAX_CERT_FILE = 64 * 1024;
 
@@ -76,6 +90,11 @@ const cfg = (): vscode.WorkspaceConfiguration => vscode.workspace.getConfigurati
 function infoOf(cell: vscode.NotebookCell): string {
   const meta: unknown = cell.metadata?.[META_KEY];
   return isCodeMeta(meta) ? meta.info : '';
+}
+
+/** The usable relays of `mdRunbook.relays` and why the others can't be used (machine-scoped too). */
+async function configuredRelays(): Promise<{ relays: RelaySetting[]; problems: string[] }> {
+  return readRelays(cfg().get<unknown>('relays', []), (await ssh()).relayUrlProblem);
 }
 
 /** The usable hosts of `mdRunbook.hosts` (user settings only: the setting is machine-scoped). */
@@ -293,7 +312,18 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
     const pinned = this.pin(host);
     const certLine = (await this.context.secrets.get(OWN_CERT)) ?? '';
     const cert = certLine ? crypto.createHash('sha256').update(certLine).digest('hex').slice(0, 16) : '';
-    const signature = `${pinKeyOf(host)}:${host.user}:${pinned ?? ''}:${shells?.unix ?? ''}:${shells?.powershell ?? ''}:${cert}`;
+    const route = await this.route(host);
+    if (route.kind === 'error') {
+      // A token cleared or a relay removed: the session it opened ends too.
+      this.drop(this.connectionKey(nb, host));
+      throw new RouteError(route);
+    }
+    // The route too: a relay, a token or the host's relay changed → a new session (the pin stays).
+    const via =
+      route.kind === 'relay'
+        ? `relay=${route.name}@${route.relays.map((r) => `${relayKey(r.url)}#${crypto.createHash('sha256').update(r.token).digest('hex').slice(0, 16)}`).join(',')}`
+        : 'tcp';
+    const signature = `${pinKeyOf(host)}:${host.user}:${pinned ?? ''}:${shells?.unix ?? ''}:${shells?.powershell ?? ''}:${cert}:${via}`;
     const id = this.connectionKey(nb, host);
     const existing = this.connections.get(id);
     if (existing?.signature === signature) return existing;
@@ -302,10 +332,10 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
     if (keys.length === 0) {
       throw new Error('No SSH key: add yours to the SSH agent (ssh-add), or use Hosts… → Copy md-runbook Public Key and add it to the host.');
     }
-    const { RemoteSession, agentAlgorithms, connectTcp } = await ssh();
+    const { RemoteSession, agentAlgorithms, connectRelay, connectTcp } = await ssh();
     const conn: Connection = {
       signature,
-      session: new RemoteSession(() => connectTcp(host.hostname, host.port), {
+      session: new RemoteSession(dialerOf(route, { tcp: connectTcp, relay: connectRelay }), {
         username: host.user,
         key: keys[0]!,
         moreKeys: keys.slice(1),
@@ -322,6 +352,96 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
     };
     this.connections.set(id, conn);
     return conn;
+  }
+
+  // ---- relays ----
+
+  /** How to reach a host now: TCP, or its relays with their tokens (or why not). */
+  private async route(host: HostEntry): Promise<HostRoute> {
+    if (!host.relay) return hostRoute(host, [], new Map());
+    const { relays, problems } = await configuredRelays();
+    const tokens = new Map<string, string>();
+    for (const r of relays) {
+      const t = await this.context.secrets.get(RELAY_TOKEN + relayKey(r.url));
+      if (t) tokens.set(relayKey(r.url), t);
+    }
+    return hostRoute(host, relays, tokens, problems);
+  }
+
+  private tokenIndex(): string[] {
+    return this.context.globalState.get<string[]>(RELAY_TOKENS_KEY, []);
+  }
+
+  /** Keep (token) or remove (undefined) a relay's token. */
+  private async storeRelayToken(url: string, token: string | undefined): Promise<void> {
+    const key = relayKey(url);
+    if (token === undefined) await this.context.secrets.delete(RELAY_TOKEN + key);
+    else await this.context.secrets.store(RELAY_TOKEN + key, token);
+    const rest = this.tokenIndex().filter((k) => k !== key);
+    await this.context.globalState.update(RELAY_TOKENS_KEY, token === undefined ? rest : [...rest, key]);
+  }
+
+  private async noRelays(problems: readonly string[]): Promise<void> {
+    const open = 'Open Settings';
+    const why = problems.length > 0 ? ` ${problems[0]}` : '';
+    if ((await vscode.window.showInformationMessage(`md-runbook: no relay in mdRunbook.relays yet.${why}`, open)) === open) {
+      void vscode.commands.executeCommand('workbench.action.openSettings', `${SECTION}.relays`);
+    }
+  }
+
+  /**
+   * Set Relay Token… (Run ▾, Hosts…, Command Palette, the button of a "no token" error): the
+   * client token for one relay of the setting, kept in secret storage. `arg`: a relay's address,
+   * taken only when it is one of the setting's.
+   */
+  async setRelayTokenCommand(arg?: unknown): Promise<void> {
+    const { relays, problems } = await configuredRelays();
+    if (relays.length === 0) return this.noRelays(problems);
+    const { relayTokenProblem } = await ssh();
+    const sameAs = (url: string): boolean => {
+      try {
+        return typeof arg === 'string' && relayKey(arg) === relayKey(url);
+      } catch {
+        return false;
+      }
+    };
+    let url = relays.find((r) => sameAs(r.url))?.url;
+    if (url === undefined && relays.length === 1) url = relays[0]!.url;
+    if (url === undefined) {
+      const have = new Set(this.tokenIndex());
+      const pick = await vscode.window.showQuickPick(
+        relays.map((r) => ({ label: r.url, description: have.has(relayKey(r.url)) ? 'token set' : 'no token yet', url: r.url })),
+        { title: 'Set Relay Token', placeHolder: 'The relay whose token you have' },
+      );
+      if (!pick) return;
+      url = pick.url;
+    }
+    const token = await vscode.window.showInputBox({
+      title: `Relay Token for ${url}`,
+      prompt: 'The client token from the relay’s operator. Kept in VS Code’s secret storage.',
+      password: true,
+      ignoreFocusOut: true,
+      validateInput: (v) => (v.trim() === '' ? undefined : relayTokenInputProblem(v, relayTokenProblem)),
+    });
+    if (!token?.trim()) return;
+    const bad = relayTokenInputProblem(token, relayTokenProblem);
+    if (bad) return void vscode.window.showErrorMessage(`md-runbook: token not kept: ${bad}`);
+    await this.storeRelayToken(url, token.trim());
+    vscode.window.setStatusBarMessage(`md-runbook: the token for ${url} is kept`, 5000);
+  }
+
+  /** Clear Relay Token… (Run ▾, Hosts…, Command Palette): remove a relay's token, also of a relay no longer listed. */
+  async clearRelayTokenCommand(): Promise<void> {
+    const keys = this.tokenIndex();
+    if (keys.length === 0) return void vscode.window.showInformationMessage('md-runbook: no relay token is kept.');
+    const listed = new Set((await configuredRelays()).relays.map((r) => relayKey(r.url)));
+    const pick = await vscode.window.showQuickPick(
+      keys.map((k) => ({ label: k, description: listed.has(k) ? '' : 'not in mdRunbook.relays any more', key: k })),
+      { title: 'Clear Relay Token', placeHolder: 'Hosts behind this relay can’t be reached until a token is set again' },
+    );
+    if (!pick) return;
+    await this.storeRelayToken(pick.key, undefined);
+    vscode.window.setStatusBarMessage(`md-runbook: the token for ${pick.key} is removed`, 5000);
   }
 
   private drop(id: string): void {
@@ -345,6 +465,7 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
       try {
         conn = await this.connection(nb, host);
       } catch (e) {
+        if (e instanceof RouteError && ask) void this.offerFix(e);
         return { error: e instanceof Error ? e.message : String(e) };
       }
       conn.unknownHostKey = undefined;
@@ -359,8 +480,14 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
         this.drop(this.connectionKey(nb, host));
         if (line === undefined) {
           const why = e instanceof Error ? e.message : String(e);
-          const hint = /authentication failed/.test(why) ? '. Is your key in the SSH agent (ssh-add -l), or md-runbook’s key in the host’s authorized_keys?' : '';
-          return { error: `${host.name} (${hostLabel(host)}): ${why}${hint}` };
+          const hint = /authentication failed/.test(why)
+            ? '. Is your key in the SSH agent (ssh-add -l), or md-runbook’s key in the host’s authorized_keys?'
+            : host.relay && /HTTP 401/.test(why)
+              ? '. Check the relay token: md-runbook: Set Relay Token…'
+              : host.relay && /HTTP 503/.test(why)
+                ? `. Is the connector of ${host.relay} running, with the same relays?`
+                : '';
+          return { error: `${host.name} (${hostLabel(host)}${host.relay ? `, relay ${host.relay}` : ''}): ${why}${hint}` };
         }
         if (conn.changed) {
           return {
@@ -380,6 +507,8 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
             modal: true,
             detail: [
               `- Account: ${hostLabel(host)}`,
+              // The relay could answer with any server: the fingerprint is the only proof.
+              ...(host.relay ? [`- Through the relay, as ${host.relay}: only the fingerprint shows it is your host`] : []),
               `- Key: ${line.trim().split(/\s+/)[0]}`,
               `- Fingerprint: ${fingerprintOf(line)}`,
               '- Compare it with the server’s: ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub',
@@ -392,6 +521,15 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
       }
     }
     return { error: `Could not connect to ${host.name}.` };
+  }
+
+  /** A route that can't work yet: a button that fixes it (not modal). */
+  private async offerFix(e: RouteError): Promise<void> {
+    const fix = e.route.fix;
+    const button = fix === 'settings' ? 'Open Settings' : 'Set Relay Token…';
+    if ((await vscode.window.showErrorMessage(`md-runbook: ${e.message}`, button)) !== button) return;
+    if (fix === 'settings') void vscode.commands.executeCommand('workbench.action.openSettings', `${SECTION}.relays`);
+    else await this.setRelayTokenCommand(fix.setToken);
   }
 
   // ---- preparing ----
@@ -427,7 +565,15 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
         const run = `Run on ${t.host.name}`;
         const answer = await vscode.window.showWarningMessage(
           `Run this runbook's host= cells on ${t.host.name}?`,
-          { modal: true, detail: [`- Account: ${hostLabel(t.host)}`, `- The cell's host=${o.host} picks it from your hosts.`, '- Asked once per runbook and host.'].join('\n') },
+          {
+            modal: true,
+            detail: [
+              `- Account: ${hostLabel(t.host)}`,
+              ...(t.host.relay ? [`- Through your relays, as ${t.host.relay}.`] : []),
+              `- The cell's host=${o.host} picks it from your hosts.`,
+              '- Asked once per runbook and host.',
+            ].join('\n'),
+          },
           run,
         );
         if (answer !== run) {
@@ -745,10 +891,11 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
     const hosts = configuredHosts();
     const { problems } = readHosts(cfg().get<unknown>('hosts', []));
     const cert = await this.certDescription();
+    const relayCount = (await configuredRelays()).relays.length;
     const items: Item[] = [
       ...hosts.map((h) => ({
         label: `$(server) ${h.name}`,
-        description: `${hostLabel(h)}${h.group ? ` · ${h.group}` : ''}`,
+        description: hostDescription(h),
         detail: this.pin(h) ? `Host key trusted · ${this.platform(h) === 'windows' ? 'Windows' : this.platform(h) === 'posix' ? 'Linux/macOS' : 'not connected yet'}` : 'Host key not trusted yet',
         action: () => this.hostMenu(h),
       })),
@@ -757,6 +904,13 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
       { label: '$(file-text) Add from ~/.ssh/config…', action: () => this.addFromSshConfig() },
       { label: '$(key) Copy md-runbook Public Key', description: 'for the hosts’ authorized_keys', action: () => this.copyPublicKey() },
       { label: '$(verified) Key Certificate…', description: cert, action: () => this.certMenu() },
+      // For hosts that only dial out (relay): shown once a relay or such a host is set.
+      ...(relayCount > 0 || hosts.some((h) => h.relay)
+        ? [
+            { label: '$(key) Set Relay Token…', description: `${relayCount} relay(s) in mdRunbook.relays`, action: () => this.setRelayTokenCommand() },
+            ...(this.tokenIndex().length > 0 ? [{ label: '$(trash) Clear Relay Token…', action: () => this.clearRelayTokenCommand() }] : []),
+          ]
+        : []),
       { label: '$(gear) Open Settings', description: 'mdRunbook.hosts', action: async () => void vscode.commands.executeCommand('workbench.action.openSettings', `${SECTION}.hosts`) },
     ];
     const pick = await vscode.window.showQuickPick(items, {
@@ -798,7 +952,7 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
     const hosts = configuredHosts();
     const others = hosts.filter((x) => x !== old && x.name.toLowerCase() !== old?.name.toLowerCase()).map((x) => x.name);
     const title = old ? `Edit ${old.name}` : 'Add Host';
-    const ask = (prompt: string, value: string, field: 'name' | 'hostname' | 'user' | 'port' | 'group', placeHolder?: string): Thenable<string | undefined> =>
+    const ask = (prompt: string, value: string, field: 'name' | 'hostname' | 'user' | 'port' | 'group' | 'relay', placeHolder?: string): Thenable<string | undefined> =>
       vscode.window.showInputBox({
         title,
         prompt,
@@ -820,7 +974,16 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
     if (port === undefined) return;
     const group = await ask('Group (optional: for Run on a Group)', old?.group ?? '', 'group', 'e.g. eu-web');
     if (group === undefined) return;
-    const entry: HostEntry = { name: name.trim(), hostname: hostname.trim(), user: user.trim(), port: port.trim() === '' ? 22 : Number(port), ...(group.trim() ? { group: group.trim() } : {}) };
+    const relay = await ask('Relay name (optional: the host’s name at your relays, for a host that only dials out)', old?.relay ?? '', 'relay', 'e.g. prod-eu');
+    if (relay === undefined) return;
+    const entry: HostEntry = {
+      name: name.trim(),
+      hostname: hostname.trim(),
+      user: user.trim(),
+      port: port.trim() === '' ? 22 : Number(port),
+      ...(group.trim() ? { group: group.trim() } : {}),
+      ...(relay.trim() ? { relay: relay.trim() } : {}),
+    };
     const bad = hostProblems(entry, others);
     if (bad.length > 0) return void vscode.window.showErrorMessage(`md-runbook: not saved: ${bad.join('; ')}`);
     await this.save(old ? hosts.map((x) => (x.name.toLowerCase() === old.name.toLowerCase() ? entry : x)) : [...hosts, entry]);
@@ -1006,6 +1169,7 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
       return true;
     }
     if (op === 'allow' && typeof a === 'string' && typeof b === 'string') return void this.allowed.add(`${a}\n${b.toLowerCase()}`);
+    if (op === 'relayToken' && typeof a === 'string') return void (await this.storeRelayToken(a, typeof b === 'string' ? b : undefined));
     if (op === 'publicKey') return (await ssh()).publicKeyLine((await this.ownKey(true))!, 'md-runbook-test');
     if (op === 'agreePractice' && typeof a === 'string' && typeof b === 'string') return void this.practiceAgreed.add(`${a}\n${b.toLowerCase()}`);
     if (op === 'askArguments') {
@@ -1024,6 +1188,13 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
     this.closeWhere(() => false);
     this.status.dispose();
     this.changed.dispose();
+  }
+}
+
+/** A host's route can't work yet (no relay set, a token missing): said with a button that fixes it. */
+class RouteError extends Error {
+  constructor(readonly route: Extract<HostRoute, { kind: 'error' }>) {
+    super(route.error);
   }
 }
 
@@ -1084,6 +1255,8 @@ export function registerRemoteHosts(context: vscode.ExtensionContext, pipeline: 
     f,
     vscode.commands.registerCommand('mdRunbook.hosts', () => f.hostsCommand()),
     vscode.commands.registerCommand('mdRunbook.keyCertificate', () => f.certMenu()),
+    vscode.commands.registerCommand('mdRunbook.setRelayToken', (url?: unknown) => f.setRelayTokenCommand(url)),
+    vscode.commands.registerCommand('mdRunbook.clearRelayToken', () => f.clearRelayTokenCommand()),
     vscode.commands.registerCommand('mdRunbook.practiceOnHost', (arg?: unknown) => f.practiceCommand(arg)),
     vscode.commands.registerCommand('mdRunbook.runOnGroup', (arg?: unknown, group?: unknown) => (runCell ? f.groupCommand(runCell, arg, group) : undefined)),
     vscode.window.onDidChangeActiveNotebookEditor(() => f.refreshStatus()),

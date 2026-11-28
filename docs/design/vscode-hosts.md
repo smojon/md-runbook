@@ -5,9 +5,11 @@ Goal: VS Code runs cells over SSH as the app does, with the app's rules and `pac
 
 ## Where the hosts come from
 
-- `mdRunbook.hosts`: a list of `{ name, hostname, port, user, group }`.
+- `mdRunbook.hosts`: a list of `{ name, hostname, port, user, group, relay }`.
   - Machine scope: user settings only, never a workspace's settings, not synced.
   - A repository can't add a host or point a name somewhere else.
+- `mdRunbook.relays`: up to 2 `{ url }`, machine scope too. A host with `relay` goes through them
+  (pairing mode, [relay-pairing.md](relay-pairing.md)). Their tokens are in SecretStorage.
 - `~/.ssh/config`: its literal `Host` entries (no `*`, `?` or `!`) are offered by **Hosts… → Add
   from ~/.ssh/config**. They are candidates only: a cell runs on listed hosts only.
 - Names compare case-insensitively, as in the app. Refused: a hostname or user that starts with
