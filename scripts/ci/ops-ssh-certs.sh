@@ -154,10 +154,10 @@ ok() { login_ok "$1" "$1" "$1-cert.pub" || fail "$2: no session"; echo "ok: $2: 
 # refused NAME WHAT [KEY_ONLY]: sshd refuses the login (Permission denied). Each through a new
 # port-forward (forward): the refused logins before it would otherwise still hold their slots
 # (run 46174044427: "drop connection #3 ... Maxstartups" on the fourth). A miss is tried again,
-# with ssh's errors and the end of the pod's log.
+# with ssh's errors and the end of the pod's log. (The docker parts below need none.)
 refused() {
   for try in 1 2 3; do
-    forward "$port"
+    [ -z "$pf_pid" ] || forward "$port"
     if [ -n "${3:-}" ]; then
       login "$1" "$1" && fail "$2: a session"
     else
@@ -246,6 +246,12 @@ start() {
     -v "$d/hostkey:/etc/md-runbook-ops/hostkey:ro" md-runbook-ops:ci > /dev/null
 }
 started() { # PORT NAME MESSAGE: listening, and the start said MESSAGE
+  # Docker publishes the port itself: no port-forward from here on (refused() makes none).
+  if [ -n "$pf_pid" ]; then
+    kill "$pf_pid" 2>/dev/null || true
+    wait "$pf_pid" 2>/dev/null || true
+    pf_pid=
+  fi
   listening "$1"
   port=$1
   docker logs "$2" > "$work/$2.log" 2>&1
