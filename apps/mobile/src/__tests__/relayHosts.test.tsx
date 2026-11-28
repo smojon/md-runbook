@@ -39,6 +39,7 @@ import {
   tokenKeyFor,
 } from '../ssh/relaySettings';
 import { TcpSocketStream } from '../ssh/tcpStream';
+import * as wsStream from '../ssh/wsStream';
 // Two files: the linter resolves ../ssh/transport as the web build does (transport.web.ts), Jest's ios project doesn't.
 // eslint-disable-next-line import/no-duplicates
 import { openTransport as phoneOpenTransport, transportReady as phoneTransportReady } from '../ssh/transport';
@@ -675,16 +676,31 @@ describe('the web transport', () => {
     await setRelayUrl('wss://r1.example');
     expect(await relayHostProblem()).toBe(t.relayHostNoToken);
     await setRelayList([{ url: 'wss://r1.example', token: TOKEN }]);
-    // Phones: never TCP to a relay host's hostname; said until the WebSocket stream is there.
-    expect(await phoneTransportReady(host)).toBe(t.relayHostNotOnPhones);
+    // Phones: ready once a relay has a token, as the web.
+    expect(await phoneTransportReady(host)).toBeUndefined();
     expect(await webTransportReady(host)).toBeUndefined();
   });
 
-  it('phones: a relay host is refused, never dialled over TCP (runs and Install My Key alike)', async () => {
+  it('phones: a relay host goes through the relays (wsStream.ts), never TCP to its hostname', async () => {
     const tcp = jest.spyOn(TcpSocketStream, 'connect');
-    await setRelayList([{ url: 'wss://r1.example', token: TOKEN }]);
-    await expect(phoneOpenTransport({ id: 'a', ...ops })).rejects.toThrow(t.relayHostNotOnPhones);
+    await expect(phoneOpenTransport({ id: 'a', ...ops })).rejects.toThrow(t.relayHostNoRelay);
+    await setRelayList([
+      { url: 'wss://r1.example', token: TOKEN },
+      { url: 'wss://r2.example', token: TOKEN2 },
+    ]);
+    const stream = {} as Awaited<ReturnType<typeof wsStream.openRelayStream>>;
+    const ws = jest.spyOn(wsStream, 'openRelayStream').mockResolvedValue(stream);
+    expect(await phoneOpenTransport({ id: 'a', ...ops })).toBe(stream);
+    expect(ws).toHaveBeenCalledWith({
+      relays: [
+        { url: 'wss://r1.example', token: TOKEN },
+        { url: 'wss://r2.example', token: TOKEN2 },
+      ],
+      name: 'prod-eu',
+      timeoutMs: wsStream.RELAY_CONNECT_TIMEOUT_MS,
+    });
     expect(tcp).not.toHaveBeenCalled();
+    ws.mockRestore();
   });
 });
 

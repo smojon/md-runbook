@@ -17,6 +17,7 @@
  */
 import { RelayTokenIssue, relayTokenIssue } from '@md-runbook/ssh/relayRules';
 import { Platform } from 'react-native';
+import { isE2eBuild } from '../e2e/build';
 import { pageOrigin } from '../settings/runtimeConfig';
 import { getJson, setJson } from '../storage/kv';
 import { deleteSecret, getSecret, setSecret } from '../storage/secure';
@@ -68,7 +69,8 @@ export function relayTokenProblem(token: string): RelayTokenIssue | undefined {
  * the web app's content security policy allows ws:// to localhost and 127.0.0.1 only
  * (public/index.html), so the app would take the address and then fail to connect. On the
  * phones, ws:// and http:// are refused even for this machine (`phone-cleartext`): Android's
- * release builds block cleartext connections; one rule for both phones.
+ * release builds block cleartext connections; one rule for both phones. Except in a CI device
+ * build (isE2eBuild: never a release), for 127.0.0.1 only: the runner's test relay.
  */
 export function relayUrlProblem(url: string): 'invalid' | 'insecure' | 'loopback6' | 'phone-cleartext' | undefined {
   const s = url.trim();
@@ -82,7 +84,8 @@ export function relayUrlProblem(url: string): 'invalid' | 'insecure' | 'loopback
   if (!u.hostname || u.username || u.password || u.search || u.hash || s.includes('#') || s.includes('?')) return 'invalid';
   if (u.protocol === 'wss:' || u.protocol === 'https:') return undefined;
   const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
-  if ((u.protocol === 'ws:' || u.protocol === 'http:') && local && Platform.OS !== 'web') return 'phone-cleartext';
+  const e2eRelay = u.hostname === '127.0.0.1' && isE2eBuild();
+  if ((u.protocol === 'ws:' || u.protocol === 'http:') && local && Platform.OS !== 'web' && !e2eRelay) return 'phone-cleartext';
   if ((u.protocol === 'ws:' || u.protocol === 'http:') && /^(localhost|127\.0\.0\.1)$/.test(u.hostname)) return undefined;
   if ((u.protocol === 'ws:' || u.protocol === 'http:') && u.hostname === '[::1]') return 'loopback6';
   return u.protocol === 'ws:' || u.protocol === 'http:' ? 'insecure' : 'invalid';

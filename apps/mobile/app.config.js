@@ -8,10 +8,39 @@
  * - iOS: MD_RUNBOOK_IOS_PUSH=1 adds the APNs entitlement (aps-environment). Only for builds signed
  *   with a profile that has Push Notifications: other signing fails with it.
  * - MD_RUNBOOK_IOS_BUILD_NUMBER: CFBundleVersion (TestFlight wants a new one per upload).
+ * - MD_RUNBOOK_E2E=1 (the App workflow's device builds only, never a release): the relay probe
+ *   screen (src/app/e2e-relay.tsx), and on Android cleartext to 127.0.0.1 (the test relay and
+ *   server on the runner, through adb reverse). Release builds keep Android's default: no cleartext.
  */
 /* global __dirname */
 const fs = require('node:fs');
 const path = require('node:path');
+const { withAndroidManifest, withDangerousMod } = require('expo/config-plugins');
+
+/** E2E builds: cleartext to 127.0.0.1 only (a network security config; localhost stays refused). */
+const NETWORK_SECURITY_CONFIG = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="false">127.0.0.1</domain>
+  </domain-config>
+</network-security-config>
+`;
+const withE2eCleartext = (config) => {
+  config = withDangerousMod(config, [
+    'android',
+    async (c) => {
+      const dir = path.join(c.modRequest.platformProjectRoot, 'app/src/main/res/xml');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'network_security_config.xml'), NETWORK_SECURITY_CONFIG);
+      return c;
+    },
+  ]);
+  return withAndroidManifest(config, (c) => {
+    const app = c.modResults.manifest.application?.[0];
+    if (app) app.$['android:networkSecurityConfig'] = '@xml/network_security_config';
+    return c;
+  });
+};
 
 module.exports = ({ config }) => {
   const envFile = process.env.GOOGLE_SERVICES_JSON;
@@ -21,15 +50,18 @@ module.exports = ({ config }) => {
   const buildNumber = process.env.MD_RUNBOOK_IOS_BUILD_NUMBER;
   if (buildNumber !== undefined && !/^\d{1,9}(\.\d{1,9}){0,2}$/.test(buildNumber))
     throw new Error(`MD_RUNBOOK_IOS_BUILD_NUMBER must be like 42 or 1.0.42, got ${JSON.stringify(buildNumber)}`);
+  const e2e = process.env.MD_RUNBOOK_E2E === '1';
   const plugins = (config.plugins ?? []).map((p) =>
     Array.isArray(p) && p[0] === 'expo-notifications' ? ['expo-notifications', { ...p[1], enableRemoteNotifications: iosPush }] : p,
   );
-  return {
+  const result = {
     ...config,
     plugins,
     ios: { ...config.ios, ...(buildNumber ? { buildNumber } : {}) },
     android: { ...config.android, ...(googleServicesFile ? { googleServicesFile } : {}) },
     // What alertPush.ts reads (expo-constants): whether this build can register for pushes.
-    extra: { ...config.extra, push: { android: googleServicesFile !== undefined, ios: iosPush } },
+    // e2e: what src/app/e2e-relay.tsx reads.
+    extra: { ...config.extra, push: { android: googleServicesFile !== undefined, ios: iosPush }, ...(e2e ? { e2e: true } : {}) },
   };
+  return e2e ? withE2eCleartext(result) : result;
 };

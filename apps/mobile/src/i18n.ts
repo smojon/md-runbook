@@ -592,7 +592,6 @@ const en = {
   relayHostNoRelay: 'This host goes through a relay; none is set up yet.',
   relayHostNoToken: 'This host goes through a relay; no relay token is saved yet.',
   /** iOS and Android until the phones' WebSocket stream: never a TCP connection to such a host. */
-  relayHostNotOnPhones: 'Hosts behind a relay can’t be reached from a phone in this version: use the web app or VS Code.',
   /** A relay that couldn't connect to a host behind it (ssh/relayConnect.ts): `relay` is its address. */
   relayFailure: (relay: string, why: string) => `Relay ${relay}: ${why}`,
   relayFailures: (lines: readonly string[]) => (lines.length === 1 ? (lines[0] ?? '') : `No relay could connect. ${lines.join(' · ')}`),

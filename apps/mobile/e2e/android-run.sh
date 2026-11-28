@@ -15,6 +15,11 @@ adb shell getprop ro.build.version.release
 adb shell settings put global hide_error_dialogs 1 || true
 adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
 adb install -r "$apk" || exit 1
+# The relay flow (relay.yaml): the test relay (8022) and the e2e screen's server (8078) on the
+# runner, as 127.0.0.1 on the emulator too (e2e/start-relay-test.sh). ws:// and http:// to
+# 127.0.0.1 are allowed in this build only (app.config.js, MD_RUNBOOK_E2E).
+adb reverse tcp:8022 tcp:8022 || exit 1
+adb reverse tcp:8078 tcp:8078 || exit 1
 adb logcat -c || true
 adb logcat -v threadtime >"$out/logcat.txt" 2>&1 &
 logcat_pid=$!

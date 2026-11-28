@@ -133,6 +133,45 @@ The new endpoints accept a request with no Origin, with the relay's own, or with
   refusal.
 - When all fail, a client reports each relay's error. It never retries once SSH bytes flowed.
 
+### Phones (React Native)
+
+The app on iOS and Android opens `/v1/connect` with React Native's WebSocket
+(`apps/mobile/src/ssh/wsStream.ts`), not the SSH library's `WebSocketStream`. Measured on CI's
+Android emulator (API 34, OkHttp 4.9.2) and iPhone simulator (iOS 26.5, SocketRocket 0.7.1),
+React Native 0.88.1, against this relay on the runner: App runs 46198494274 and 46202272960
+(the device flow `apps/mobile/e2e/maestro/relay.yaml`).
+
+| Question | Android | iOS |
+|---|---|---|
+| Subprotocols sent | `mdrb-relay.v1, token.<token>` | the same |
+| Chosen protocol seen on open | `mdrb-relay.v1` | `mdrb-relay.v1` |
+| Origin sent | `http(s)://host[:port]` of the URL opened | the same |
+| Relay takes that Origin on `/v1/connect` | yes (its own origin) | yes |
+| Close codes 1000, 1001, 1011, 4000 | arrive as sent | arrive as sent |
+| `wasClean` on the close event | present, always `false` | present, always `false` |
+| A refused upgrade (401, 503) | a bare error event, then close 1006, reason `Expected HTTP 101 response but was '401 Refused'` | the same events, reason `Received bad response code from server: 401.` |
+| Headers of a refusal (`x-md-runbook-reason`, `Retry-After`) | not readable | not readable |
+| `ws://` in a release build | refused: `CLEARTEXT communication to localhost not permitted by network security policy` | allowed |
+| 4 MiB down, every byte checked | 463 ms (8.6 MiB/s) | 1103 ms (3.6 MiB/s) |
+| 2 MiB up, every byte checked | 192 ms (10.4 MiB/s) | 355 ms (5.6 MiB/s) |
+| A cell through the relay (SSH end to end) | runs | runs |
+
+What follows for the app:
+
+- `wasClean` is false on a normal close too, and the library's `WebSocketStream` takes that for
+  an error. So the phones have their own stream: a close with 1000, 1001 or 1005 ends it, any
+  other code is an error.
+- A refusal's status is read from the close reason (`handshakeStatus`). Its reason word isn't,
+  so a 503 on a phone names the three likely causes.
+- Phones take no `ws://` relay, even to the phone itself. CI builds (`MD_RUNBOOK_E2E=1`, never a
+  release) are the exception, for 127.0.0.1 only.
+- React Native doesn't keep `bufferedAmount`. The SSH channel window bounds the bytes in flight:
+  a channel waits for the peer's window adjust before it sends more.
+- The numbers are from emulators on CI runners, over loopback, with base64 across React Native's
+  bridge. They are not phone figures, but well above what cells need.
+- Not tested: a proxy that rewrites Host without the port, in front of a relay on a port other
+  than 443. The phone's Origin then doesn't match, and the relay answers 403.
+
 ## Auth
 
 Three kinds of token:

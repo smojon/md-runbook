@@ -119,8 +119,12 @@ jobs:
           cache-dependency-path: apps/mobile/package-lock.json
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
       - run: npm ci --no-audit --no-fund
+      # MD_RUNBOOK_E2E: the relay flow's probe screen and cleartext to 127.0.0.1 (app.config.js);
+      # the APK of a release (app-apk.yml) is built without it.
       - name: Build the release APK (x86_64)
         run: bash e2e/build-android.sh "$RUNNER_TEMP/apk"
+        env:
+          MD_RUNBOOK_E2E: '1'
       - name: Reclaim build space
         run: rm -rf android node_modules/*/android/build node_modules/*/android/.cxx node_modules/@*/*/android/build node_modules/@*/*/android/.cxx
       - name: Install Maestro
@@ -155,6 +159,9 @@ jobs:
       # The SSH server the run-cell flow connects to (as 10.0.2.2:2222 from the emulator).
       - name: Start the SSH test server
         run: bash e2e/start-ssh-test-server.sh
+      # The relay flow's relay (pairing mode) and test connector (e2e/start-relay-test.sh).
+      - name: Start the test relay
+        run: bash e2e/start-relay-test.sh "$RUNNER_TEMP/maestro-out/relay"
       - name: Run the flows on the emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
@@ -171,6 +178,13 @@ jobs:
       - name: Collect the SSH server logs
         if: always()
         run: cp "$RUNNER_TEMP"/sshd/*.log "$RUNNER_TEMP/maestro-out/" 2>/dev/null || true
+      # What the relay flow's probe found (docs/design/relay-pairing.md, "Phones"), and the logs.
+      - name: Relay probe report
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/maestro-out/relay" 2>/dev/null || exit 0
+          cat relay-probe-*.json 2>/dev/null || echo 'no report'
+          tail -60 relay-test-server.log relay.log 2>/dev/null || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
@@ -195,8 +209,13 @@ jobs:
           path: ~/Library/Caches/CocoaPods
           key: cocoapods-${{ hashFiles('apps/mobile/package-lock.json') }}
           restore-keys: cocoapods-
+      # MD_RUNBOOK_E2E: the relay flow's probe screen (app.config.js).
       - name: Build the simulator app (Release)
-        run: bash e2e/build-ios.sh "$RUNNER_TEMP/ios"
+        run: |
+          bash e2e/build-ios.sh "$RUNNER_TEMP/ios"
+          grep -A1 -E '^  - SocketRocket' ios/Podfile.lock || true
+        env:
+          MD_RUNBOOK_E2E: '1'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
@@ -208,11 +227,20 @@ jobs:
       # The SSH server the run-cell flow connects to (127.0.0.1:2222; the simulator shares the Mac's network).
       - name: Start the SSH test server
         run: bash e2e/start-ssh-test-server.sh
+      - name: Start the test relay
+        run: bash e2e/start-relay-test.sh "$RUNNER_TEMP/maestro-out/relay"
       - name: Run the flows on the simulator
         run: bash e2e/ios-run.sh "$RUNNER_TEMP/ios/app" "$RUNNER_TEMP/maestro-out"
       - name: Collect the SSH server logs
         if: always()
         run: cp "$RUNNER_TEMP"/sshd/*.log "$RUNNER_TEMP/maestro-out/" 2>/dev/null || true
+      # What the relay flow's probe found (docs/design/relay-pairing.md, "Phones"), and the logs.
+      - name: Relay probe report
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/maestro-out/relay" 2>/dev/null || exit 0
+          cat relay-probe-*.json 2>/dev/null || echo 'no report'
+          tail -60 relay-test-server.log relay.log 2>/dev/null || true
       # Maestro's own logs (where its CONTRIBUTING.md says they are): the iOS driver's xcodebuild
       # output, which says why "iOS driver not ready in time" when it happens, and the CLI's log.
       - name: Collect Maestro's driver and CLI logs

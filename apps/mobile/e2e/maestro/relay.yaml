@@ -1,0 +1,77 @@
+# A cell runs through the relay's pairing mode (docs/design/relay-pairing.md, "Phones"): the
+# runner's relay (apps/relay) and a test connector to its sshd (e2e/start-relay-test.sh). The
+# app's e2e screen (src/app/e2e-relay.tsx, in MD_RUNBOOK_E2E builds only) first measures React
+# Native's WebSocket (headers sent, close codes, refusals, bytes intact and throughput both ways
+# through the relay) and reports to the runner, then sets up the relay and a host reached through
+# it; after a restart the sample's first cell runs on that host. KEY_URL comes from e2e/*-run.sh.
+appId: dev.mdrunbook.app
+name: relay
+---
+- launchApp:
+    clearState: true
+- runFlow: subflows/dismiss-system-dialog.yaml
+- extendedWaitUntil:
+    visible:
+      id: open-runbook
+    timeout: 120000
+- tapOn:
+    id: hosts
+- extendedWaitUntil:
+    visible:
+      id: app-public-key
+      text: 'ecdsa-sha2-nistp256 .*'
+    timeout: 180000
+- copyTextFrom:
+    id: app-public-key
+- runScript: scripts/authorize-key.js
+- openLink: mdrunbook://e2e-relay
+# iOS asks "Open in md-runbook?" for an app's first link only (see open-link.yaml for the waits):
+# after open-link it doesn't ask (the first run, App 46198494274, ran the probe without the dialog).
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible: 'Open'
+          timeout: 30000
+          optional: true
+      - runFlow:
+          when:
+            visible: 'Open'
+          commands:
+            - tapOn: 'Open'
+- extendedWaitUntil:
+    visible:
+      id: e2e-relay-done
+    timeout: 300000
+- takeScreenshot: 07-relay-probe
+- assertVisible: 'relay probe: PASS'
+# A restart reads the host the screen saved.
+- launchApp
+- runFlow: subflows/dismiss-system-dialog.yaml
+- extendedWaitUntil:
+    visible:
+      id: open-runbook
+    timeout: 120000
+- tapOn:
+    id: runbook-sample
+- extendedWaitUntil:
+    visible:
+      id: cell-1-run
+    timeout: 30000
+- tapOn:
+    id: cell-1-run
+- extendedWaitUntil:
+    visible:
+      id: trust-accept
+    timeout: 60000
+- assertVisible:
+    id: trust-fingerprint
+    text: 'SHA256:.*'
+- tapOn:
+    id: trust-accept
+- extendedWaitUntil:
+    visible: 'Output · ✓ exit 0 .* just now'
+    timeout: 60000
+- assertVisible: '.*load average.*'
+- takeScreenshot: 08-relay-ran

@@ -93,7 +93,7 @@ Below, the `#`/`##` chapters are headings, and each step shows:
 - what it will need (`needs your confirmation`);
 - for a failed step, the last line of its error (stderr, else its output).
 
-The ready check says what it answered, and a teardown not run yet says *offered*.
+The ready check says what it answered, and a teardown not run yet says _offered_.
 
 - **Tap a row** to see the step in the runbook (on a phone, the switch goes to Runbook).
 - **Long press a row** for the step's actions, the same as its cell's ⋯. A screen reader offers
@@ -461,20 +461,18 @@ An [ops host that only dials out](features/ops-outbound.md) has no port to reach
   address, list that address in the relay's `RELAY_ORIGINS`.
 - **On a phone**, the relay's address must be `wss://` or `https://`: Android blocks `ws://`,
   even to the phone itself.
-- **Not on phones yet** in this build: a host behind a relay says so, and nothing connects to its
-  host name.
 
 What the errors mean (the same as in VS Code):
 
-| Error | What to do |
-| --- | --- |
-| `HTTP 401 (token refused…)` | The token is wrong or revoked: set it again. |
-| `HTTP 403 (token not allowed for NAME…)` | The token doesn't cover this name: ask the relay's operator. |
-| `HTTP 503 (ops host NAME not connected to this relay)` | The host's connector is down, or uses other relays. |
-| `HTTP 503 (ops host NAME is busy…)` | Its connector is at its session limit: try again later. |
-| `HTTP 504 (ops host NAME didn't answer)` | The connector didn't open the session within 10 s. |
-| `HTTP 429 (too many connections or failed tokens…)` | Wait, then try again. |
-| `no pairing mode there` | The relay is too old, or pairing mode is off there. |
+| Error                                                  | What to do                                                   |
+| ------------------------------------------------------ | ------------------------------------------------------------ |
+| `HTTP 401 (token refused…)`                            | The token is wrong or revoked: set it again.                 |
+| `HTTP 403 (token not allowed for NAME…)`               | The token doesn't cover this name: ask the relay's operator. |
+| `HTTP 503 (ops host NAME not connected to this relay)` | The host's connector is down, or uses other relays.          |
+| `HTTP 503 (ops host NAME is busy…)`                    | Its connector is at its session limit: try again later.      |
+| `HTTP 504 (ops host NAME didn't answer)`               | The connector didn't open the session within 10 s.           |
+| `HTTP 429 (too many connections or failed tokens…)`    | Wait, then try again.                                        |
+| `no pairing mode there`                                | The relay is too old, or pairing mode is off there.          |
 
 - With two relays, the next one is tried on a bad address or token, a network error, a timeout or
   a refusal. If both fail, the error names each one's reason.
@@ -494,6 +492,7 @@ and `${input:NAME}` run as `${NAME}`, and the value is passed in the environment
   - in the browser, in the app's local storage, like its key.
 
   **Hosts & settings → Secrets** lists the stored names and forgets them.
+
 - **Inputs:** `${input:NAME}` is asked for the first time a cell needs it, and kept while the
   runbook is open. Names ending in `_PASSWORD`, `_TOKEN` or `_SECRET`, and
   `${input:NAME:secret}`, are masked.

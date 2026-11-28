@@ -10,3 +10,5 @@ executionOrder:
     - smoke
     - run-cell
     - open-link
+    # Last: iOS asks "Open in md-runbook?" for the first link only, which open-link expects.
+    - relay
