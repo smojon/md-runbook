@@ -543,6 +543,22 @@ async function checkOne(
 }
 
 /**
+ * The signatures of `block` (its signer's and co-signers') that check out with `keys` for the
+ * names they give: what signing again and co-signing build on (signing/sign.ts). Only the
+ * manifest is checked, not the runbook's text: signing again follows a change.
+ */
+export async function verifiedSignatures(
+  block: SignatureBlock,
+  keys: readonly AllowedSigner[],
+  subtle: SubtleCrypto | undefined = globalThis.crypto?.subtle,
+  now = Date.now(),
+): Promise<SignerCheck[]> {
+  const all = [{ signer: block.signer, signature: block.signature }, ...(block.cosigners ?? [])];
+  const results = await Promise.all(all.map((s) => checkOne(s.signer, s.signature, block.manifest, keys, subtle, now)));
+  return results.flatMap((r) => (r.result === 'verified' ? [r.check] : []));
+}
+
+/**
  * The runbook's signature state against `keys`: keysFor() the runbook (for a library runbook,
  * runbooks/library.ts libraryKeys: the keys trusted from that library, and added by you), never
  * every trusted key.

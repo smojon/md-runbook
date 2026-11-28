@@ -1,7 +1,9 @@
 /**
  * Sign Runbook and Co-sign Runbook at the top of a runbook: what the extension asks in its input
  * boxes (a name and scopes the first time, how long it stays valid, a pattern for each value a
- * signed cell uses), or for co-signing what is being reviewed. The app's key signs.
+ * signed cell uses), or for co-signing what is being reviewed. The app's key signs. The scopes and
+ * patterns signed are always shown: those kept from a trusted old signature (with "Sign as new"
+ * when nothing ties it to the file), and why an old signature isn't used.
  */
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
@@ -10,15 +12,39 @@ import { SIGNER_NAME_RE, signerNames } from '@md-runbook/core/signing';
 import { t } from '../i18n';
 import { setSignerName, useSignerName } from '../settings/store';
 import { mono, themedStyles, usePalette } from '../theme';
-import { SignInput, SignPlan, checkSignInput } from './sign';
+import { SignInput, SignPlan, Untrusted, checkSignInput } from './sign';
 
-export type SignRequest = { kind: 'sign'; plan: SignPlan } | { kind: 'cosign'; block: SignatureBlock; manifest: Manifest };
+/** `by`: whose signature checked out (undefined: this app's key). */
+export type SignRequest =
+  | { kind: 'sign'; plan: SignPlan }
+  | { kind: 'cosign'; block: SignatureBlock; manifest: Manifest; by: string | undefined };
+
+/** Why an old signature isn't built on, in words. */
+export function untrustedText(u: Untrusted): string {
+  switch (u.why) {
+    case 'damaged':
+      return t.oldSignatureDamaged;
+    case 'cantCheck':
+      return t.oldSignatureCantCheck;
+    case 'otherName':
+      return t.oldSignatureOtherName(u.name, u.path);
+    case 'older':
+      return t.oldSignatureOlder(u.version, u.seen);
+    default:
+      return t.oldSignatureUnverified;
+  }
+}
+
+/** Can't co-sign, and why (with where to trust the signer, when that is what is missing). */
+export const cosignRefusedText = (u: Untrusted): string =>
+  u.why === 'unverified' ? `${t.cosignRefused(untrustedText(u))} ${t.cosignTrustHint}` : t.cosignRefused(untrustedText(u));
 
 export function SignCard({
   request,
   busy,
   errors,
   onSign,
+  onAsNew,
   onCancel,
 }: {
   request: SignRequest;
@@ -27,6 +53,8 @@ export function SignCard({
   /** What the core refused (a cell that can't be signed, …). */
   errors: readonly string[];
   onSign(input: SignInput | undefined, signer: string): void;
+  /** Sign as new: leave the kept name, scopes and patterns aside (the card asks for them). */
+  onAsNew?(): void;
   onCancel(): void;
 }) {
   const styles = useStyles();
@@ -78,12 +106,55 @@ export function SignCard({
     onSign(request.kind === 'sign' ? input : undefined, signer.trim());
   };
   const plan = request.kind === 'sign' ? request.plan : undefined;
+  /** The scopes and patterns of a manifest, as signed (kept, or co-signed). */
+  const signedLines = (m: Pick<Manifest, 'scopes' | 'patterns'>, id: string) => (
+    <>
+      <Text testID={`${id}-scopes`} style={styles.code}>
+        {m.scopes.length ? t.signedScopes(m.scopes.join(' ')) : t.signedScopesNone}
+      </Text>
+      {Object.entries(m.patterns).map(([p, re]) => (
+        <Text key={p} testID={`${id}-pattern-${p}`} style={styles.code}>
+          {t.signedPattern(p, re)}
+        </Text>
+      ))}
+    </>
+  );
   return (
     <View testID="sign-card" style={styles.card}>
       {plan ? (
         <>
           <Text style={styles.title}>{plan.previous ? t.signAgainTitle(plan.previous.name, plan.version) : t.signTitle}</Text>
           <Text style={styles.body}>{t.signBody}</Text>
+          {plan.dropped ? (
+            <View testID="sign-dropped">
+              <Text style={styles.warning}>{t.signDropped(untrustedText(plan.dropped))}</Text>
+              <Text style={styles.hint}>{t.signDroppedHow}</Text>
+            </View>
+          ) : null}
+          {plan.previous ? (
+            <View testID="sign-kept" style={styles.field}>
+              <Text style={styles.label}>{plan.kept?.by !== undefined ? t.signKeptBy(plan.kept.by) : t.signKeptMine}</Text>
+              {signedLines(plan.previous, 'sign-kept')}
+              {plan.kept?.tied ? null : (
+                <>
+                  <Text testID="sign-kept-untied" style={styles.warning}>
+                    {t.signKeptUntied}
+                  </Text>
+                  {onAsNew ? (
+                    <Pressable
+                      testID="sign-as-new"
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={onAsNew}
+                      style={[styles.secondary, busy && styles.disabled]}
+                    >
+                      <Text style={styles.secondaryText}>{t.signAsNew}</Text>
+                    </Pressable>
+                  ) : null}
+                </>
+              )}
+            </View>
+          ) : null}
           {plan.previous
             ? null
             : [
@@ -111,7 +182,11 @@ export function SignCard({
       ) : request.kind === 'cosign' ? (
         <>
           <Text style={styles.title}>{t.cosignTitle(request.manifest.name, request.manifest.version)}</Text>
-          <Text testID="cosign-summary" style={styles.body}>
+          <Text testID="cosign-checked" style={styles.body}>
+            {request.by !== undefined ? t.cosignChecked(request.by) : t.cosignCheckedMine}
+          </Text>
+          {signedLines(request.manifest, 'cosign')}
+          <Text testID="cosign-summary" style={[styles.body, styles.field]}>
             {t.cosignBody(signerNames(request.block).join(', '), request.manifest.cells.length)}
           </Text>
           {request.manifest.cells.map((c) => (
@@ -165,6 +240,7 @@ const useStyles = themedStyles((c) => ({
   hint: { fontSize: 12, color: c.muted, marginTop: 2 },
   code: { fontFamily: mono, fontSize: 12, color: c.text, backgroundColor: c.codeBackground, padding: 6, borderRadius: 4, marginTop: 4 },
   error: { fontSize: 13, color: c.error, marginTop: 8 },
+  warning: { fontSize: 13, color: c.warningText, marginTop: 4 },
   actions: { flexDirection: 'row', gap: 12, alignItems: 'center', marginTop: 12 },
   button: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 6, backgroundColor: c.accent, minWidth: 90, alignItems: 'center' },
   disabled: { opacity: 0.6 },

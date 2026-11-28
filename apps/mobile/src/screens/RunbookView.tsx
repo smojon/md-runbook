@@ -52,10 +52,20 @@ import { fillShown, findRefs, parseFrontMatter } from '@md-runbook/core/secrets'
 import { cellRefs, parseCellOptions } from '@md-runbook/core/cellOptions';
 import { parseInterval } from '@md-runbook/core/checks';
 import { SignedStatus, readSignature, signedStatus, signerNames } from '@md-runbook/core/signing';
-import { copyRefusal, derivedRefFor, useLibrary, useLibraryCopyState, useOwnKeysState } from '../runbooks/library';
+import {
+  copyRefusal,
+  derivedRefFor,
+  highestVersion,
+  keysForLibrary,
+  libraryRefOf,
+  loadLibraryMemory,
+  useLibrary,
+  useLibraryCopyState,
+  useOwnKeysState,
+} from '../runbooks/library';
 import { qrLink, runbookAddress } from '../runbooks/address';
 import { useRuntimeConfig } from '../settings/runtimeConfig';
-import { SignatureState, coverage, shownName, unsignedRunnable } from '../signing/trust';
+import { SignatureState, coverage, loadTrustedSigners, shownName, unsignedRunnable } from '../signing/trust';
 import { factsLabel, sigLabel } from './LibrarySection';
 import { CHEAT_SHEET_URL } from '../helpLinks';
 import { lastRunContext, runContextText } from '../runbooks/runContext';
@@ -136,8 +146,19 @@ import { exportRecordJson, exportReport, requestCosign, shareRunbook } from '../
 import { addRunbook, getRunbook, Runbook, runbookNamed, updateRunbookText, useRunbooks, withoutFrontMatter } from '../runbooks/store';
 import { historySize, notifyRuns, outputSettings, signerName } from '../settings/store';
 import { LiveOutput, NO_LIVE_OUTPUT, liveWindow } from '../settings/safety';
-import { SignCard, SignRequest } from '../signing/SignCard';
-import { CosignCheck, SignInput, cosignCheck, cosignRunbook, samePlan, signPlan, signRunbook, withSignedBlock } from '../signing/sign';
+import { SignCard, SignRequest, cosignRefusedText } from '../signing/SignCard';
+import {
+  CosignCheck,
+  SignInput,
+  SignTrust,
+  cosignCheck,
+  cosignRunbook,
+  cosignTrusted,
+  planSigning,
+  samePlan,
+  signRunbook,
+  withSignedBlock,
+} from '../signing/sign';
 import { appKey } from '../ssh/appKey';
 import { fingerprint } from '../ssh/fingerprint';
 import { LineMode, isStepping, lineLabel, planLines } from '../ssh/lineRuns';
@@ -316,7 +337,9 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
         ? t.changedSinceSigned(signer ?? '?')
         : c.why === 'rules'
           ? t.cosignRules(c.errors.join('; '))
-          : t.notSignedYet;
+          : c.why === 'untrusted'
+            ? cosignRefusedText(c.refused)
+            : t.notSignedYet;
   const params = useMemo(() => (runbook ? runbookParams(runbook.text) : []), [runbook]);
   /** What `md-runbook lint` finds, as the extension's problem markers: on the cells, and counted at the top. */
   // Runbook calls: lint and estimates read the runbooks they name, once the app has them.
@@ -1786,7 +1809,7 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
             list.current?.scrollToOffset({ offset: 0 });
           },
         },
-        { ...meta('signRunbook', 'share'), run: () => openSign('sign') },
+        { ...meta('signRunbook', 'share'), run: () => void openSign('sign') },
         {
           ...meta('signRecord', 'share'),
           run: () => {
@@ -1796,7 +1819,7 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
         },
         {
           ...meta('cosignRunbook', 'share', cosignWhy(cosign, signed?.block.signer)),
-          run: () => openSign('cosign'),
+          run: () => void openSign('cosign'),
         },
         {
           // Same conditions as Co-sign Runbook: a signed runbook, unchanged since.
@@ -1812,36 +1835,70 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
     : [];
   // Sign Runbook / Co-sign Runbook: a card at the top; this app's key signs (inside the phone's secure hardware).
   // A "please co-sign" link opens on the card (its notice says why when it can't be co-signed).
-  const [signing, setSigning] = useState<{ request: SignRequest; busy: boolean; errors: string[] } | undefined>(() =>
-    fromLink?.cosign && cosign && !('why' in cosign)
-      ? { request: { kind: 'cosign', block: cosign.block, manifest: cosign.manifest }, busy: false, errors: [] }
-      : undefined,
-  );
-  const openSign = (kind: 'sign' | 'cosign'): void => {
+  const [signing, setSigning] = useState<{ request: SignRequest; busy: boolean; errors: string[] } | undefined>();
+  /**
+   * What an old signature block is checked with (signing/sign.ts trustBlock): this app's key, the
+   * keys trusted for this runbook (its library's and those added by you), and for a library copy
+   * its path and the versions seen from the library.
+   */
+  const signTrust = async (): Promise<SignTrust> => {
+    await Promise.all([loadTrustedSigners(), loadLibraryMemory()]);
+    let ownKey: Uint8Array | undefined;
+    try {
+      const blob = await (await appKey()).getPublicKeyBytes();
+      ownKey = blob ? new Uint8Array(blob) : undefined;
+    } catch {
+      // No key here (a web page without one): only trusted signers count.
+    }
+    const ref = libraryRefOf(runbook);
+    return {
+      ...(ownKey ? { ownKey } : {}),
+      keys: keysForLibrary(ref?.base),
+      ...(ref ? { library: { path: ref.path, seen: (name: string) => highestVersion(ref.base, ref.path, name) } } : {}),
+    };
+  };
+  const openSign = async (kind: 'sign' | 'cosign', asNew = false): Promise<void> => {
     if (!runbook) return;
-    if (kind === 'sign') setSigning({ request: { kind, plan: signPlan(runbook.text, runbook.fileName) }, busy: false, errors: [] });
-    else if (cosign && !('why' in cosign))
-      setSigning({ request: { kind, block: cosign.block, manifest: cosign.manifest }, busy: false, errors: [] });
+    const text = latestText();
+    try {
+      const trust = await signTrust();
+      if (kind === 'sign')
+        setSigning({ request: { kind, plan: await planSigning(text, runbook.fileName, trust, asNew) }, busy: false, errors: [] });
+      else {
+        const c = await cosignTrusted(text, trust);
+        if ('why' in c) return setNotice(cosignWhy(c, readSignature(text)?.signer));
+        setSigning({ request: { kind, block: c.block, manifest: c.manifest, by: c.by }, busy: false, errors: [] });
+      }
+    } catch (e) {
+      return setNotice(t.signFailed(e instanceof Error ? e.message : String(e)));
+    }
     list.current?.scrollToOffset({ offset: 0 });
   };
+  useEffect(() => {
+    if (fromLink?.cosign && cosign && !('why' in cosign)) void openSign('cosign');
+    // Once, when a "please co-sign" link opened the runbook.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const doSign = async (input: SignInput | undefined, signer: string): Promise<void> => {
     if (!runbook || !signing) return;
     const { request } = signing;
-    const text = getRunbook(runbook.id)?.text ?? runbook.text;
-    // The runbook changed since the card opened (signed again elsewhere, a new value to pattern):
-    // show the card for it as it is now rather than sign what wasn't asked.
-    if (request.kind === 'sign') {
-      const fresh = signPlan(text, runbook.fileName);
-      if (!samePlan(fresh, request.plan))
-        return setSigning({ request: { kind: 'sign', plan: fresh }, busy: false, errors: [t.signPlanChanged] });
-    }
     setSigning({ request, busy: true, errors: [] });
     try {
+      // Checked again as the runbook is now: its old signature, the keys trusted.
+      const trust = await signTrust();
+      const text = getRunbook(runbook.id)?.text ?? runbook.text;
+      // The runbook changed since the card opened (signed again elsewhere, a new value to pattern):
+      // show the card for it as it is now rather than sign what wasn't asked.
+      if (request.kind === 'sign') {
+        const fresh = await planSigning(text, runbook.fileName, trust, request.plan.asNew === true);
+        if (!samePlan(fresh, request.plan))
+          return setSigning({ request: { kind: 'sign', plan: fresh }, busy: false, errors: [t.signPlanChanged] });
+      }
       const key = await appKey();
       const r =
         request.kind === 'sign' && input
           ? await signRunbook(text, request.plan, input, signer, key)
-          : await cosignRunbook(text, signer, key, request.kind === 'cosign' ? request.block.manifest : undefined);
+          : await cosignRunbook(text, signer, key, trust, request.kind === 'cosign' ? request.block.manifest : undefined);
       if (!r.ok) {
         const why = (e: string): string =>
           e === 'unsigned'
@@ -1850,7 +1907,9 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
               ? (cosignWhy(cosignCheck(text), readSignature(text)?.signer) ?? t.changedSinceSigned(readSignature(text)?.signer ?? '?'))
               : e === 'other'
                 ? t.cosignOther
-                : e;
+                : e === 'untrusted' && r.refused
+                  ? cosignRefusedText(r.refused)
+                  : e;
         return setSigning({ request, busy: false, errors: r.errors.map(why) });
       }
       // Into the text as it is now: a run may have written its output while the key signed.
@@ -2677,11 +2736,12 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
               ) : null}
               {signing ? (
                 <SignCard
-                  key={signing.request.kind}
+                  key={signing.request.kind === 'sign' && signing.request.plan.asNew ? 'sign-new' : signing.request.kind}
                   request={signing.request}
                   busy={signing.busy}
                   errors={signing.errors}
                   onSign={(input, signer) => void doSign(input, signer)}
+                  onAsNew={() => void openSign('sign', true)}
                   onCancel={() => setSigning(undefined)}
                 />
               ) : null}

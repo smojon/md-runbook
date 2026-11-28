@@ -86,6 +86,12 @@ Sign in VS Code or on the command line for that check.
   - Without `--name` or `--out`, nothing ties the old block to the file. It is used, and the
     output says so. VS Code shows the scopes and patterns it keeps, and asks first.
   - The result lists the scopes and patterns signed.
+  - The app keeps them only from a signature that checks out by its own key or by a key under
+    [Trusted signers](../app.md#trusted-signers).
+  - In the app, a team library copy's signed name must also fit its library path. Its version
+    can't be older than one seen from the library.
+  - Elsewhere the app's card shows what it keeps, with **Sign as new**. Otherwise it says why,
+    and asks as on a first signing.
 - **Signing into a signed copy** (`--out signed/deploy.md`): that copy is the reference, when its
   signature verifies and it has the same name (or `--name` isn't given).
   - Its name, scopes and patterns are kept, and the version counts on from it. The result line
@@ -442,7 +448,8 @@ line), a runbook needs two signatures. They must come from two distinct signers 
 Co-signing changes nothing that was signed and is refused if the blocks changed since.
 
 - It needs the team's signers: `--allowed-signers FILE`, or `mdRunbook.signing.allowedSigners`
-  in VS Code. Only a signature by one of them is co-signed.
+  in VS Code, or in the app its [Trusted signers](../app.md#trusted-signers). Only a signature by
+  one of them is co-signed. The command line and the app also co-sign one by your own key.
 - Without that check, a pull request could edit the manifest, and the reviewer would co-sign
   the edit.
 - The output lists the scopes and patterns being co-signed.

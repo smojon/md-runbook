@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  SIGNATURE_NAMESPACE,
   buildManifest,
   formatManifest,
   parseManifest,
@@ -12,12 +14,25 @@ import { t } from '../i18n';
 import { recordSigners, recordStatus } from '@md-runbook/core/record';
 import { parseRunbookLink } from '@md-runbook/core/runbookLink';
 import { cosignRequestMessage } from '../share/report';
-import { generateKey } from '@md-runbook/ssh';
+import { allowedSignersLine, generateKey } from '@md-runbook/ssh';
 import type { KeyPair } from '@microsoft/dev-tunnels-ssh';
 import { addRunbook, getRunbook, resetRunbooks, updateRunbookText } from '../runbooks/store';
 import { resetSettings, setSignerName, signerName } from '../settings/store';
 import { RunbookView } from '../screens/RunbookView';
-import { checkSignInput, cosignCheck, cosignRunbook, samePlan, signPlan, signRunbook, withSignedBlock } from '../signing/sign';
+import {
+  SignTrust,
+  checkSignInput,
+  cosignCheck,
+  cosignRunbook,
+  cosignTrusted,
+  planSigning,
+  samePlan,
+  signPlan,
+  signRunbook,
+  trustBlock,
+  withSignedBlock,
+} from '../signing/sign';
+import { addSigners, loadTrustedSigners, parseAllowedSigners, resetTrustedSigners } from '../signing/trust';
 
 jest.mock('expo-router', () => ({
   Link: ({ children }: { children: unknown }) => children,
@@ -34,9 +49,19 @@ const RUNBOOK = '# Restart\n\n' + fence('bash', 'systemctl restart api') + fence
 beforeAll(async () => {
   mockKey = await generateKey();
 });
-beforeEach(() => {
+beforeEach(async () => {
   resetRunbooks();
   resetSettings();
+  await AsyncStorage.clear();
+  resetTrustedSigners();
+  await loadTrustedSigners();
+});
+
+/** This app's key as signing sees it (trustBlock's ownKey). */
+const own = async (key: KeyPair): Promise<SignTrust> => ({ ownKey: new Uint8Array((await key.getPublicKeyBytes())!), keys: [] });
+/** `key` trusted for `name` (an allowed_signers line added by you). */
+const trusting = async (key: KeyPair, name: string): Promise<SignTrust> => ({
+  keys: parseAllowedSigners(await allowedSignersLine(key, name), SIGNATURE_NAMESPACE).signers,
 });
 
 describe('signing in the app (the logic)', () => {
@@ -73,9 +98,11 @@ describe('signing in the app (the logic)', () => {
     ]);
     expect(signedStatus(r.text)?.changed).toEqual([]);
 
-    // Signing again keeps the name, scopes and patterns and counts the version up.
-    const again = signPlan(r.text, 'whatever.md');
-    expect([again.name, again.version, again.needs]).toEqual(['ops/restart-api', 2, []]);
+    // Signing again keeps the name, scopes and patterns and counts the version up: the signature is this app's key's.
+    const again = await planSigning(r.text, 'whatever.md', await own(mockKey!));
+    expect([again.name, again.version, again.needs, again.kept]).toEqual(['ops/restart-api', 2, [], { by: undefined, tied: false }]);
+    // Without checking it, the old block counts as one that doesn't check out.
+    expect(signPlan(r.text, 'whatever.md')).toMatchObject({ name: 'whatever', version: 1, dropped: { why: 'unverified' } });
     const r2 = await signRunbook(r.text, again, { name: '', scopes: '', days: '', patterns: {} }, 'me@example.net', mockKey!);
     expect(r2.ok && parseManifest(readSignature(r2.text)!.manifest).version).toBe(2);
   });
@@ -93,17 +120,21 @@ describe('signing in the app (the logic)', () => {
     const signed = await signRunbook(RUNBOOK, plan, { name: 'r', scopes: '', days: '', patterns: { NS: '[a-z]+' } }, 'author', mockKey!);
     if (!signed.ok) throw new Error(signed.errors.join('; '));
     const reviewer = await generateKey();
-    const co = await cosignRunbook(signed.text, 'reviewer@example.net', reviewer);
+    const trust = await trusting(mockKey!, 'author');
+    const co = await cosignRunbook(signed.text, 'reviewer@example.net', reviewer, trust);
     if (!co.ok) throw new Error(co.errors.join('; '));
     const block = readSignature(co.text)!;
     expect(block.manifest).toBe(readSignature(signed.text)!.manifest);
     expect(block.cosigners?.map((c) => c.signer)).toEqual(['reviewer@example.net']);
     // Co-signing again replaces the reviewer's earlier signature.
-    const twice = await cosignRunbook(co.text, 'reviewer@example.net', reviewer);
+    const twice = await cosignRunbook(co.text, 'reviewer@example.net', reviewer, trust);
     expect(twice.ok && readSignature(twice.text)!.cosigners?.length).toBe(1);
     expect(cosignCheck(signed.text.replace('restart api', 'stop api'))).toEqual({ why: 'changed' });
     // The reviewer saw another manifest (signed again since the card opened): refused, not signed unseen.
-    expect(await cosignRunbook(co.text, 'reviewer@example.net', reviewer, 'another manifest')).toEqual({ ok: false, errors: ['other'] });
+    expect(await cosignRunbook(co.text, 'reviewer@example.net', reviewer, trust, 'another manifest')).toEqual({
+      ok: false,
+      errors: ['other'],
+    });
   });
 
   it("co-signing a runbook signed under earlier rules says why it can't (review, 2026-11-16)", async () => {
@@ -121,7 +152,7 @@ describe('signing in the app (the logic)', () => {
     const check = cosignCheck(old);
     expect('why' in check && check.why).toBe('rules');
     expect('errors' in check && check.errors.join('\n')).toMatch(/front matter's kube-context: prod-eu is not checked by servers/);
-    expect(await cosignRunbook(old, 'reviewer@example.net', await generateKey())).toEqual({ ok: false, errors: ['rules'] });
+    expect(await cosignRunbook(old, 'reviewer@example.net', await generateKey(), { keys: [] })).toEqual({ ok: false, errors: ['rules'] });
     expect(t.cosignRules('x')).toMatch(/^It can't be signed as it is now: x\. .*sign it again \(a new version\), then co-sign that\.$/);
   });
 
@@ -173,7 +204,7 @@ describe('signing in the app (the screen)', () => {
     await act(async () => {
       fireEvent.press(screen.getByTestId('action-signRunbook'));
     });
-    expect(screen.getByTestId('sign-card')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('sign-card')).toBeTruthy());
     expect(screen.getByTestId('sign-name').props.value).toBe('restart-api');
     // Nothing is signed until the pattern and the signer's name are given.
     await act(async () => {
@@ -202,7 +233,11 @@ describe('signing in the app (the screen)', () => {
     await act(async () => {
       fireEvent.press(screen.getByTestId('action-cosignRunbook'));
     });
-    expect(screen.getByTestId('cosign-summary').props.children).toMatch(/Signed by me@example\.net\. .*these 2 blocks/);
+    await waitFor(() =>
+      expect(screen.getByTestId('cosign-summary').props.children).toMatch(/Signed by me@example\.net\. .*these 2 blocks/),
+    );
+    // The author signed in this app: the signature checks out by its own key.
+    expect(screen.getByTestId('cosign-checked').props.children).toBe('Signature checked: your key.');
     await act(async () => {
       fireEvent.press(screen.getByTestId('sign-go'));
     });
@@ -218,6 +253,7 @@ describe('signing in the app (the screen)', () => {
     await act(async () => {
       fireEvent.press(screen.getByTestId('action-signRunbook'));
     });
+    await waitFor(() => expect(screen.getByTestId('sign-card')).toBeTruthy());
     await act(async () => {
       fireEvent.changeText(screen.getByTestId('sign-pattern:NS'), '[a-z]+');
       fireEvent.changeText(screen.getByTestId('sign-signer'), 'Stephane Mojon');
@@ -235,9 +271,207 @@ describe('signing in the app (the screen)', () => {
     await act(async () => {
       fireEvent.press(screen.getByTestId('sign-go'));
     });
-    expect(screen.getByTestId('sign-error').props.children).toMatch(/changed since this card opened/);
+    await waitFor(() => expect(screen.getByTestId('sign-error').props.children).toMatch(/changed since this card opened/));
     expect(screen.getByTestId('sign-pattern:WHO')).toBeTruthy();
     expect(readSignature(getRunbook(r.id)!.text)).toBeUndefined();
+  });
+});
+
+/**
+ * A team's signatures as `md-runbook sign` makes them: ssh-keygen (OpenSSH 9.7) with throwaway keys
+ * (only their public halves are here), `ssh-keygen -Y sign -n md-runbook -f KEY manifest` (sha512):
+ * alice@example.net's ssh-ed25519 key and bob@example.net's ecdsa-sha2-nistp256 key, each signing
+ * TEAM_MANIFEST (ops/restart-api version 3, scope prod, NS=[a-z-]+) of TEAM_RB.
+ */
+const TEAM_RB = '# Restart API\n\n' + fence('bash', 'kubectl -n ${param:NS} rollout restart deploy/api');
+const ALICE = 'alice@example.net namespaces="md-runbook" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKxCKXMrZw2g+AdWGjGw25bzMMQzHgOE6FV9VSsL37Hq';
+const BOB =
+  'bob@example.net namespaces="md-runbook" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFLHw8eIAvnDJo3SORME4CnCwMRIaYDtL8cvKx1j4u719gBaCXe0vYu7Q8Oy/YC1gWx0xrCvGsN5IWAfKdF8zjk=';
+const ALICE_SIG =
+  'U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgrEIpcytnDaD4B1YaMbDblvMwxDMeA4ToVX1VKwvfseoAAAAKbWQtcnVuYm9vawAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUxOQAAAEAlVum4JJ/op26+vdV5QZGTGo2KTazmba9a33Fn4AWxoiNdfHmL81PhuTaAMjAkr3Co+3DsxVx169Lh0L/Zqm8C';
+const BOB_SIG =
+  'U1NIU0lHAAAAAQAAAGgAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAAhuaXN0cDI1NgAAAEEEUsfDx4gC+cMmjdI5EwTgKcLAxEhpgO0vxy8rHWPi7vX2AFoJd7S9i7tDw7L9gLWBbHTGsK8aw3khYB8p0XzOOQAAAAptZC1ydW5ib29rAAAAAAAAAAZzaGE1MTIAAABjAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAABIAAAAICw5UaaMVcVQ+sQIlO6xqM1E4IMwlP4Sf8gH0UHrvbGSAAAAIGKl9P6W9V6ZkWxXlKjSNrmctM3Yg+sjfhPKKqv6bllc';
+const teamManifest = (meta: { scopes?: string[]; patterns?: Record<string, string> } = {}): string => {
+  const built = buildManifest(TEAM_RB, { name: 'ops/restart-api', version: 3, scopes: ['prod'], patterns: { NS: '[a-z-]+' }, ...meta });
+  if ('errors' in built) throw new Error(built.errors.join('; '));
+  return formatManifest(built.manifest);
+};
+const teamSigned = (signature = ALICE_SIG, signer = 'alice@example.net', manifest = teamManifest()): string =>
+  withSignature(TEAM_RB, { signer, signed: '2026-11-28', manifest, signature });
+/** These allowed_signers lines trusted (added by you). */
+const team = (...lines: string[]): SignTrust => ({ keys: parseAllowedSigners(lines.join('\n'), SIGNATURE_NAMESPACE).signers });
+
+describe('signing again and co-signing build only on a trusted signature (as the command line since 0.37.0)', () => {
+  it('ssh-keygen signatures (ssh-ed25519, ECDSA P-256, sha512) check out by the keys trusted for their names', async () => {
+    expect(await trustBlock(teamSigned(), team(ALICE))).toMatchObject({ ok: true, by: 'alice@example.net', tied: false });
+    expect(await trustBlock(teamSigned(BOB_SIG, 'bob@example.net'), team(BOB))).toMatchObject({ ok: true, by: 'bob@example.net' });
+    // A co-signer's signature counts too.
+    const both = withSignature(TEAM_RB, {
+      ...readSignature(teamSigned())!,
+      cosigners: [{ signer: 'bob@example.net', signed: '2026-11-28', signature: BOB_SIG }],
+    });
+    expect(await trustBlock(both, team(BOB))).toMatchObject({ ok: true, by: 'bob@example.net' });
+    // No key trusted, the key trusted for another name only, another key under alice's name: not built on.
+    expect(await trustBlock(teamSigned(), { keys: [] })).toEqual({ ok: false, why: 'unverified' });
+    expect(await trustBlock(teamSigned(), team(ALICE.replace('alice@', 'carol@')))).toEqual({ ok: false, why: 'unverified' });
+    expect(await trustBlock(teamSigned(BOB_SIG), team(ALICE, BOB))).toEqual({ ok: false, why: 'unverified' });
+    // This device can't check signatures (no Web Crypto): not built on either.
+    expect(await trustBlock(teamSigned(), { ...team(ALICE), subtle: undefined })).toEqual({ ok: false, why: 'cantCheck' });
+    // No block; a block whose manifest can't be read.
+    expect(await trustBlock(TEAM_RB, team(ALICE))).toBeUndefined();
+    const damaged = teamSigned(ALICE_SIG, 'alice@example.net', 'not a manifest\n');
+    expect(await trustBlock(damaged, team(ALICE))).toEqual({ ok: false, why: 'damaged' });
+  });
+
+  it("this app's own earlier signature is built on without trusting anyone", async () => {
+    const plan = signPlan(TEAM_RB, 'r.md');
+    const r = await signRunbook(TEAM_RB, plan, { name: 'ops/r', scopes: 'lab', days: '', patterns: { NS: 'x' } }, 'me', mockKey!);
+    if (!r.ok) throw new Error(r.errors.join('; '));
+    expect(await trustBlock(r.text, await own(mockKey!))).toMatchObject({ ok: true, by: undefined });
+    // Another app's key: no.
+    expect(await trustBlock(r.text, await own(await generateKey()))).toEqual({ ok: false, why: 'unverified' });
+  });
+
+  it('a manifest edited in the file (a looser pattern, another scope) no longer checks out: signed as new, co-signing refused', async () => {
+    const text = teamSigned(ALICE_SIG, 'alice@example.net', teamManifest({ scopes: ['prod', 'eu'], patterns: { NS: '.*' } }));
+    const trust = await trustBlock(text, team(ALICE));
+    expect(trust).toEqual({ ok: false, why: 'unverified' });
+    const plan = signPlan(text, 'restart-api.md', trust);
+    expect(plan).toEqual({
+      dropped: { ok: false, why: 'unverified' },
+      name: 'restart-api',
+      version: 1,
+      needs: [{ name: 'NS', kind: 'param' }],
+    });
+    // A first signing: the name, scopes and pattern as given, none of the edited ones.
+    const r = await signRunbook(
+      text,
+      plan,
+      { name: 'ops/restart-api', scopes: 'prod', days: '', patterns: { NS: '[a-z-]+' } },
+      'me',
+      mockKey!,
+    );
+    if (!r.ok) throw new Error(r.errors.join('; '));
+    expect([r.manifest.version, r.manifest.scopes, r.manifest.patterns]).toEqual([1, ['prod'], { NS: '[a-z-]+' }]);
+    expect(await cosignRunbook(text, 'reviewer@example.net', mockKey!, team(ALICE))).toEqual({
+      ok: false,
+      errors: ['untrusted'],
+      refused: { ok: false, why: 'unverified' },
+    });
+  });
+
+  it("a block pasted from another runbook: a library copy refuses it (another name, an older version); elsewhere it's shown as kept, with Sign as new", async () => {
+    const lib = (path: string, seen?: number): SignTrust => ({ ...team(ALICE), library: { path, seen: () => seen } });
+    expect(await trustBlock(teamSigned(), lib('ops/restart-api.md'))).toMatchObject({ ok: true, tied: true });
+    const pasted = withSignature('# Restore\n\n' + fence('bash', 'pg_restore -d ${param:NS}'), readSignature(teamSigned())!);
+    expect(await trustBlock(pasted, lib('db/restore.md'))).toEqual({
+      ok: false,
+      why: 'otherName',
+      name: 'ops/restart-api',
+      path: 'db/restore.md',
+    });
+    // This runbook's own block from before the library's version 5 (a pattern tightened since).
+    expect(await trustBlock(teamSigned(), lib('ops/restart-api.md', 5))).toEqual({ ok: false, why: 'older', version: 3, seen: 5 });
+    // Not a library copy: nothing ties the block to the file.
+    const plan = signPlan(pasted, 'restore.md', await trustBlock(pasted, team(ALICE)));
+    expect(plan).toMatchObject({ name: 'ops/restart-api', version: 4, kept: { by: 'alice@example.net', tied: false } });
+    const asNew = signPlan(pasted, 'restore.md', await trustBlock(pasted, team(ALICE)), true);
+    expect(asNew).toEqual({ asNew: true, name: 'restore', version: 1, needs: [{ name: 'NS', kind: 'param' }] });
+    expect(samePlan(plan, asNew)).toBe(false);
+  });
+
+  it('co-signing: refused unless a signature checks out; added to a trusted signer’s', async () => {
+    expect(await cosignTrusted(teamSigned(), { keys: [] })).toEqual({ why: 'untrusted', refused: { ok: false, why: 'unverified' } });
+    expect(await cosignTrusted(teamSigned(), team(ALICE))).toMatchObject({ by: 'alice@example.net' });
+    const co = await cosignRunbook(teamSigned(), 'reviewer@example.net', mockKey!, team(ALICE));
+    if (!co.ok) throw new Error(co.errors.join('; '));
+    const block = readSignature(co.text)!;
+    expect([block.signature, block.manifest, block.cosigners?.map((c) => c.signer)]).toEqual([
+      ALICE_SIG,
+      teamManifest(),
+      ['reviewer@example.net'],
+    ]);
+    // The co-signature checks out too (here by the reviewer's key alone).
+    expect(await trustBlock(co.text, team(await allowedSignersLine(mockKey!, 'reviewer@example.net')))).toMatchObject({
+      ok: true,
+      by: 'reviewer@example.net',
+    });
+  });
+});
+
+describe('signing again and co-signing in the app (the screen)', () => {
+  const open = async (action: string) => {
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('more-actions'));
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByTestId(action));
+    });
+  };
+
+  it('Sign Runbook shows the scopes and patterns kept from a trusted signature, and Sign as new asks again', async () => {
+    addSigners(ALICE);
+    const r = addRunbook('restart-api.md', teamSigned());
+    await render(<RunbookView id={r.id} />);
+    await open('action-signRunbook');
+    await waitFor(() => expect(screen.getByTestId('sign-kept')).toBeTruthy());
+    expect(screen.getByText('Kept from the signature by alice@example.net:')).toBeTruthy();
+    expect(screen.getByTestId('sign-kept-scopes').props.children).toBe('Scopes: prod');
+    expect(screen.getByTestId('sign-kept-pattern-NS').props.children).toBe('NS: [a-z-]+');
+    expect(screen.getByTestId('sign-kept-untied')).toBeTruthy();
+    expect(screen.queryByTestId('sign-name')).toBeNull();
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('sign-as-new'));
+    });
+    await waitFor(() => expect(screen.getByTestId('sign-name').props.value).toBe('restart-api'));
+    expect(screen.queryByTestId('sign-kept')).toBeNull();
+    expect(screen.getByTestId('sign-pattern:NS')).toBeTruthy();
+    await act(async () => {
+      fireEvent.changeText(screen.getByTestId('sign-pattern:NS'), '[a-z]+');
+      fireEvent.changeText(screen.getByTestId('sign-signer'), 'me@example.net');
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('sign-go'));
+    });
+    await waitFor(() => expect(readSignature(getRunbook(r.id)!.text)?.signer).toBe('me@example.net'));
+    const m = parseManifest(readSignature(getRunbook(r.id)!.text)!.manifest);
+    expect([m.name, m.version, m.scopes, m.patterns]).toEqual(['restart-api', 1, [], { NS: '[a-z]+' }]);
+  });
+
+  it("an old signature nobody trusted: Sign Runbook says why and asks as a first signing; Co-sign says why it can't", async () => {
+    const r = addRunbook('restart-api.md', teamSigned());
+    await render(<RunbookView id={r.id} />);
+    await open('action-signRunbook');
+    await waitFor(() => expect(screen.getByTestId('sign-dropped')).toBeTruthy());
+    expect(screen.getByText('The old signature isn’t used: it isn’t by your key or a signer you trust.')).toBeTruthy();
+    expect(screen.getByTestId('sign-name').props.value).toBe('restart-api');
+    expect(screen.getByTestId('sign-pattern:NS')).toBeTruthy();
+    expect(screen.queryByTestId('sign-kept')).toBeNull();
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('sign-cancel'));
+    });
+    await open('action-cosignRunbook');
+    await waitFor(() =>
+      expect(screen.getByTestId('run-notice').props.children).toBe(
+        'Can’t co-sign: it isn’t by your key or a signer you trust. Trust the signer first: Hosts & settings → Trusted signers.',
+      ),
+    );
+    expect(screen.queryByTestId('sign-card')).toBeNull();
+  });
+
+  it('Co-sign shows whose signature checked out and the scopes and patterns co-signed', async () => {
+    addSigners(ALICE);
+    setSignerName('reviewer@example.net');
+    const r = addRunbook('restart-api.md', teamSigned());
+    await render(<RunbookView id={r.id} />);
+    await open('action-cosignRunbook');
+    await waitFor(() => expect(screen.getByTestId('cosign-checked').props.children).toBe('Signature checked: alice@example.net.'));
+    expect(screen.getByTestId('cosign-scopes').props.children).toBe('Scopes: prod');
+    expect(screen.getByTestId('cosign-pattern-NS').props.children).toBe('NS: [a-z-]+');
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('sign-go'));
+    });
+    await waitFor(() => expect(readSignature(getRunbook(r.id)!.text)?.cosigners?.[0]?.signer).toBe('reviewer@example.net'));
   });
 });
 

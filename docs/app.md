@@ -522,6 +522,10 @@ asks for:
 - days of validity;
 - a pattern for each value a signed block uses.
 
+Signing again keeps the name, scopes and patterns only from a signature that checks out. It must
+be by the app's key or a key under [Trusted signers](#trusted-signers). Co-signing needs such a
+signature too. Both cards show the scopes and patterns signed.
+
 **Hosts & settings → Signing runbooks** sets your name for signatures. There you also copy the
 key's line for the servers' `allowed_signers`.
 
