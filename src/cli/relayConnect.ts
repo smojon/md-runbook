@@ -42,6 +42,8 @@ There is no --token: other users of the machine can read a command line.
     HostKeyAlias ops-prod
     ProxyCommand md-runbook relay-connect --relay wss://relay.example.net --name prod-eu --token-file ~/.config/md-runbook/relay-token
 
+On Windows, ssh starts no shell: ProxyCommand cmd /d /c md-runbook relay-connect …
+
 Exit code: 0 the relay closed the connection normally (1000), 255 no relay could connect (one
 line per relay) or the connection failed or was cut, 2 a usage error.
 `;

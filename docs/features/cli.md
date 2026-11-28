@@ -363,18 +363,29 @@ Then `ssh ops-prod`. SSH runs end to end: the relay sees only encrypted traffic.
 
 ### On Windows
 
-Windows' OpenSSH starts a `ProxyCommand` without a shell (`CreateProcessW`). npm's
-`md-runbook.cmd` may then not start. Use `cmd` or Node.js itself:
+Windows' OpenSSH starts a `ProxyCommand` without a shell (`CreateProcessW`). A bare
+`md-runbook` doesn't start there: Windows looks for `md-runbook.exe`, and ssh stops with
+`CreateProcessW failed error:2`. Use `cmd` or Node.js itself:
 
 ```sshconfig
 ProxyCommand cmd /d /c md-runbook relay-connect --relay wss://relay1.example.net --name prod-eu --token-file ~/.config/md-runbook/relay-token
 ProxyCommand "C:\Program Files\nodejs\node.exe" C:\Users\me\AppData\Roaming\npm\node_modules\md-runbook\cli.js relay-connect --relay wss://relay1.example.net --name prod-eu --token-file ~/.config/md-runbook/relay-token
 ```
 
+- **`cmd /d /c` is the better choice.** At the session's end, ssh stops its `ProxyCommand` at
+  once. Behind `cmd`, `relay-connect` still closes the connection normally.
+- **With `node.exe` first,** the relay logs each session's end as `client closed 1006`. The
+  session itself works.
+- **`md-runbook.cmd`,** with its extension, starts too.
+- **`npm root -g`** shows the folder that holds `md-runbook\cli.js`. Quote a path with a
+  space. `\` and `/` both work.
 - **No `%USERPROFILE%`** or other `%NAME%`: ssh replaces `%` tokens such as `%h` and `%p`
-  in a `ProxyCommand`. An unknown one such as `%U` stops ssh. Use `~/` in `--token-file`, or
-  write `%%` for a `%`.
-- Not yet tested in CI on Windows.
+  in a `ProxyCommand`. An unknown one such as `%U` stops ssh:
+  `percent_expand: unknown key %U`. Use `~/` in `--token-file`, or write `%%` for a `%`.
+- **Tested in CI** with OpenSSH for Windows 9.5
+  ([relay-connect-windows.yml](../../.github/workflows/relay-connect-windows.yml)). Both forms
+  above, `md-runbook.cmd`, `~/` and `%%` in `--token-file`, 1 MB each way. A wrong host key
+  is refused.
 
 ## QR codes and labels
 

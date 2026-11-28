@@ -322,6 +322,8 @@ Host ops-prod
 ```
 
 - **It tries the relays in order.** Once SSH bytes flow, it retries nothing.
+- **On Windows,** write `ProxyCommand cmd /d /c md-runbook relay-connect …`: ssh starts no
+  shell there ([On Windows](cli.md#on-windows)).
 - **Add the `known_hosts` line first.** Or compare the fingerprint ssh shows with the one you
   were given, before you answer `yes`.
 - **Never set `StrictHostKeyChecking no`.** A relay in the wrong hands could pose as your host.
