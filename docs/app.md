@@ -434,8 +434,8 @@ An [ops host that only dials out](features/ops-outbound.md) has no port to reach
 
 - Its connector keeps a connection to your [relay](../apps/relay/README.md) (pairing mode).
 - The app reaches the host through the relay, on iOS, Android and the web (0.38).
-- SSH runs end to end: the relay sees only encrypted traffic.
-- VS Code does the same ([Through a relay](features/hosts.md#through-a-relay)).
+- As in VS Code ([Through a relay](features/hosts.md#through-a-relay)), SSH is encrypted from the
+  app to the host.
 
 1. **Hosts & settings → Relays**: the relay's address and client token. **Add a second relay**
    adds one more, tried when the first fails before SSH starts.
