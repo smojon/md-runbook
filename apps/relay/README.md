@@ -115,15 +115,17 @@ In pairing mode an ops host needs no inbound port:
 Pairing mode adds two files, one line per token. Lines starting with `#` and empty lines don't
 count.
 
-`RELAY_CONNECTORS_FILE`: the connectors, as `name token [ranges]`.
+`RELAY_CONNECTORS_FILE`: the connectors, as `name token ranges`.
 
 ```text
-# name   token                                     ranges (optional)
+# name   token                                     ranges: the cluster's egress addresses
 prod-eu  mdrbc-replace-me-with-openssl-rand-hex-32   203.0.113.0/24,2001:db8:5::/48
-staging  mdrbc-another-one-for-staging-replace-me
+staging  mdrbc-another-one-for-staging-replace-me    198.51.100.7
 ```
 
-- A connector token registers only its own name. With ranges, only from those source addresses.
+- A connector token registers only its own name, and only from its ranges.
+- Ranges are optional, but give them: a stolen token then works from nowhere else. The relay
+  warns at each start about a line without them.
 - A connector token must start with `mdrbc-`. No other token may.
 - A name: lowercase letters, digits and `-`, up to 63 characters, not starting with `-`.
 - A name may have several lines, for example to rotate its token.
@@ -137,10 +139,10 @@ replace-me-on-call-team-token-hex-32     *
 ```
 
 - `*` allows every name.
-- Upgrading a relay to pairing mode gives the holders of its v1 tokens every name. Use
-  `RELAY_CLIENTS_FILE` for anyone who should reach fewer.
-- Tokens from `RELAY_TOKEN`, `RELAY_TOKENS` and `RELAY_TOKEN_FILE` count as client tokens for
-  every name, too.
+- Tokens from `RELAY_TOKEN`, `RELAY_TOKENS` and `RELAY_TOKEN_FILE` (the web app's) reach no
+  name, unless `RELAY_V1_NAMES` lists them: `RELAY_V1_NAMES=prod-eu,staging`, or `*` for all.
+- Pairing mode needs a client: `RELAY_CLIENTS_FILE`, or `RELAY_V1_NAMES`. Without either the
+  relay doesn't start.
 - A client token on a connector's endpoint gets 401. So does a connector token on a client's.
   Both count as failed checks.
 
@@ -171,7 +173,7 @@ A client waits at most 10 s for the connector. It gets an HTTP answer before any
 
 | Status | Meaning |
 |---|---|
-| 503 | No connector for that name, or it refused the session, or it went away. |
+| 503 | No connector for that name, or it refused the session (busy, no sshd), or it went away. The `x-md-runbook-reason` header says which in one word. |
 | 504 | The connector didn't answer within 10 s. |
 
 ### With Docker Compose
@@ -202,9 +204,15 @@ line and restart the relay.
 
 ### Logs in pairing mode
 
+Alert on `connector-duplicate` and `connector-refused-limit`. Either may mean a stolen connector
+token: it can register first, after a relay restart or a rollout, and hold both places.
+
 - `connector-up` and `connector-down`: the name, the token's name, the connector's address, and
   why it went.
 - `connector-duplicate`: a second connector of a name, with both addresses.
+- `connector-refused-limit`: a connector refused because its name is full, with its address and
+  those of the connectors there.
+- `warning` at start: a connector line without ranges.
 - `left`: a client that went before its connector answered.
 - `handover`: a session moved from a dropped connector to the next.
 - `open` and `close` gain `"mode":"pair"`, the name, the session and the connector's address.
@@ -222,6 +230,7 @@ line and restart the relay.
 | `RELAY_CLIENTS_FILE` | | Pairing mode: client tokens and the names each may reach. Needs `RELAY_CONNECTORS_FILE`. |
 | `RELAY_MAX_PER_NAME` | `32` | Client sessions per connector name, waiting ones included, 1 or more. |
 | `RELAY_MAX_CONNECTORS_PER_NAME` | `2` | Connectors per name, 1 or more. |
+| `RELAY_V1_NAMES` | none | Pairing mode: the names that tokens from `RELAY_TOKEN`, `RELAY_TOKENS` and `RELAY_TOKEN_FILE` may reach, comma-separated, or `*` for all. |
 | `RELAY_ID` | the host name | The relay's name in its `hello` to connectors, for their logs. |
 | `RELAY_ORIGINS` | any | Page origins allowed to connect, such as `https://runbooks.example.net`. |
 | `RELAY_HOST` | `127.0.0.1` | Address to listen on. The container uses `0.0.0.0`. |

@@ -16,10 +16,13 @@ services:
       # Caddy is the only client the relay sees; the browser's address comes from Caddy's header.
       RELAY_TRUST_PROXY: '1'
       # Pairing mode (README.md, "Pairing mode"): ops hosts dial out to the relay, no inbound port.
-      # One line per connector, "name token [ranges]", its token starting with mdrbc-:
+      # One line per connector, "name token ranges" (the cluster's egress addresses), its token
+      # starting with mdrbc-:
       # RELAY_CONNECTORS_FILE: /run/secrets/relay_connectors
       # One line per client, "token names" (names comma-separated, or *):
       # RELAY_CLIENTS_FILE: /run/secrets/relay_clients
+      # The names the RELAY_TOKEN holders (the web app) may reach too; none by default:
+      # RELAY_V1_NAMES: prod-eu
       # With connectors, RELAY_TARGETS may go.
     secrets: [relay_token]
     # Pairing mode: secrets: [relay_token, relay_connectors, relay_clients]

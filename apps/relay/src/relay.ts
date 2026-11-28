@@ -39,6 +39,13 @@ export const CONNECTOR_SUBPROTOCOL = 'mdrb-connector.v1';
 export const MAX_FRAME = (256 << 10) + 1024;
 /** The largest message on a connector's control socket: small JSON only. */
 export const MAX_CONTROL_FRAME = 4096;
+/**
+ * The header a 503 to a client carries: why, as one fixed word, never data of the relay's own.
+ * no-connector, connector-gone, busy (the connector is at its session limit), sshd (it can't
+ * reach sshd), refused (another reason).
+ */
+export const REASON_HEADER = 'x-md-runbook-reason';
+export type RefusalReason = 'no-connector' | 'connector-gone' | 'busy' | 'sshd' | 'refused';
 /** How long a client waits for the connector's data socket. */
 export const ACCEPT_TIMEOUT_MS = 10_000;
 /**
@@ -251,7 +258,9 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
   const pingSeconds = Math.max(1, Math.round(config.pingIntervalMs / 1000));
 
   const entries: TokenEntry[] = [
-    ...config.tokens.map((t) => ({ digest: digest(t), name: tokenName(t), kind: 'v1' as const, names: ['*'] })),
+    // In pairing mode a v1 (web app) token reaches only the names of RELAY_V1_NAMES: none unless
+    // listed (threat-model review of option B, L3).
+    ...config.tokens.map((t) => ({ digest: digest(t), name: tokenName(t), kind: 'v1' as const, names: config.v1Names ?? [] })),
     ...(config.clients ?? []).map((c) => ({ digest: digest(c.token), name: tokenName(c.token), kind: 'client' as const, names: c.names })),
     ...(config.connectors ?? []).map((c) => {
       let sources: BlockList | undefined;
@@ -436,7 +445,9 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     if (!url) return refuse(400, 'url');
     const endpoint = Object.hasOwn(endpoints, url.pathname) ? endpoints[url.pathname] : undefined;
     if (!endpoint) return refuse(404, 'path');
-    if (failedRecently(key, now) >= config.maxFailures) return refuse(429, 'too many failed tokens');
+    const locked = failedRecently(key, now) >= config.maxFailures;
+    const connectorSide = endpoint === 'control' || endpoint === 'accept';
+    if (locked && !connectorSide) return refuse(429, 'too many failed tokens');
     const origin = req.headers.origin;
     // /v1/ssh keeps its rule (any origin while RELAY_ORIGINS is empty); pairing's are stricter.
     if (endpoint === 'ssh' ? config.origins.length > 0 && !(origin && config.origins.includes(origin)) : !pairOriginOk(req))
@@ -447,6 +458,10 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     if (!offered.includes(wanted)) return refuse(400, 'protocol version');
     const given = offered.find((p) => p.startsWith('token.'))?.slice('token.'.length) ?? '';
     const entry = tokenOk(given);
+    // A cluster's connectors share its egress address with everything else there: a neighbour's
+    // failed tokens must not lock the ops host out (threat-model review of option B, M2). Only a
+    // valid connector token, from its own ranges, passes the lockout; anything else gets the 429.
+    if (locked && !(entry?.kind === 'connector' && sourceOk(entry, client))) return refuse(429, 'too many failed tokens');
     if (entry === undefined) {
       recordFailure(key, now);
       return refuse(401, 'token');
@@ -517,7 +532,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     if ((perClient.get(key) ?? 0) >= config.maxPerClient) return refuse(429, 'client limit', { token, name });
     if ((perName.get(name) ?? 0) >= maxPerName) return refuse(429, 'name limit', { token, name });
     const connector = connectors.get(name)?.find((c) => c.ws.readyState === WebSocket.OPEN);
-    if (!connector) return refuse(503, 'no connector', { token, name });
+    if (!connector) return refuse(503, 'no connector', { token, name }, { [REASON_HEADER]: 'no-connector' });
 
     const id = randomBytes(16).toString('base64url');
     let early = 0;
@@ -594,11 +609,11 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     }
   };
   /** A held client gets an HTTP refusal (503, 504). */
-  const fail = (p: Pending, status: number, why: string): void => {
+  const fail = (p: Pending, status: number, why: string, reason?: RefusalReason): void => {
     if (!pending.has(p.id)) return;
     unhold(p, true);
     log({ event: 'refused', mode: 'pair', client: p.client, why, status, token: p.token, name: p.name, session: short(p.id) });
-    refuseSocket(p.socket, status);
+    refuseSocket(p.socket, status, reason ? { [REASON_HEADER]: reason } : {});
   };
   /** A held client went before its connector answered. */
   const left = (p: Pending): void => {
@@ -616,7 +631,12 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     const list = connectors.get(name) ?? [];
     // Per name, not per address: a cluster's connectors may share one. A stale socket goes after
     // a missed pong, so try again after two pings.
-    if (list.length >= maxConnectorsPerName) return refuse(429, 'connector limit', { token, name }, { 'retry-after': String(2 * pingSeconds) });
+    if (list.length >= maxConnectorsPerName) {
+      // A stolen token's connectors may hold every slot while the real one is refused: alert on it
+      // (threat-model review of option B, M1).
+      log({ event: 'connector-refused-limit', name, token, connector: address, others: list.map((x) => x.address).join(',') });
+      return refuse(429, 'connector limit', { token, name }, { 'retry-after': String(2 * pingSeconds) });
+    }
     socket.removeListener('error', destroySocket);
     const ws = upgradeNow(controlWss, req, socket, head);
     if (!ws) return;
@@ -653,7 +673,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       const rest = now.filter((x) => x !== c);
       if (rest.length > 0) connectors.set(name, rest);
       else connectors.delete(name);
-      for (const p of [...c.waiting]) if (!handOver(p, c)) fail(p, 503, 'connector gone');
+      for (const p of [...c.waiting]) if (!handOver(p, c)) fail(p, 503, 'connector gone', 'connector-gone');
       log({ event: 'connector-down', name, token, connector: address, why, ms: Date.now() - since, connectors: rest.length });
     };
     if (list.length > 0) log({ event: 'connector-duplicate', name, token, connector: address, other: list.map((x) => x.address).join(',') });
@@ -676,7 +696,8 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       if (m.t !== 'refuse') return;
       const p = pending.get(String(m.id));
       // Only the connector the session went to may refuse it.
-      if (p && p.connector === c) fail(p, 503, `connector refused ${m.why === 'busy' || m.why === 'sshd' ? m.why : 'other'}`);
+      const why = m.why === 'busy' || m.why === 'sshd' ? m.why : 'other';
+      if (p && p.connector === c) fail(p, 503, `connector refused ${why}`, why === 'other' ? 'refused' : why);
     });
     ws.on('close', () => gone('closed', () => undefined));
     ws.on('error', (e: Error & { code?: string }) => gone(`error ${e.code ?? e.message}`, () => undefined));

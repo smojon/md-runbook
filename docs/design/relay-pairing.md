@@ -72,7 +72,7 @@ Messages:
 | 404 | all | A path that is off (pairing mode not set); an unknown session id. |
 | 410 | accept | The client left, or waited 10 s. |
 | 429 | all | The failure lockout, or a cap. A full name of connectors adds `Retry-After`. |
-| 503 | connect | No connector, or it refused the session, or it went away. |
+| 503 | connect | No connector, or it refused the session, or it went away. `x-md-runbook-reason`: `no-connector`, `busy`, `sshd`, `connector-gone` or `refused`. |
 | 504 | connect | No data socket within 10 s. |
 
 ### Origin
@@ -141,12 +141,14 @@ Three kinds of token:
 |---|---|---|
 | connector | `RELAY_CONNECTORS_FILE`: lines `name token [cidr,…]` | `/v1/connector*`, for its name only, from its ranges if given. |
 | client | `RELAY_CLIENTS_FILE`: lines `token name,name` or `token *` | `/v1/connect`, for those names. |
-| v1 | `RELAY_TOKEN`, `RELAY_TOKENS`, `RELAY_TOKEN_FILE` | `/v1/ssh`, and `/v1/connect` for every name. |
+| v1 | `RELAY_TOKEN`, `RELAY_TOKENS`, `RELAY_TOKEN_FILE` | `/v1/ssh`, and `/v1/connect` for the names of `RELAY_V1_NAMES` only (none by default). |
 
 - A token of another kind gets 401 and counts as a failed check.
 - A connector token starts with `mdrbc-`; no other token may. The relay checks both at start.
 - No token in the two files starts with `#`: there, `#` starts a comment.
 - A token in two places stops the relay at start. Only the v1 variables may repeat one, as before.
+- D5 changed (threat-model review of option B, L3): v1 tokens no longer reach every name. Pairing
+  mode needs `RELAY_CLIENTS_FILE` or `RELAY_V1_NAMES`.
 - Every token: at least 24 RFC 7230 token characters. The relay compares SHA-256 digests, with
   every entry, in constant time.
 
@@ -171,11 +173,16 @@ Storage:
 ### Limits and logs
 
 - One failure map for all endpoints, keyed as in v1. An IPv6 /64 counts as one client.
+- A valid connector token from its ranges passes the lockout. The cluster's egress address is
+  shared: a neighbour's failures mustn't lock the ops host out. Its own failures still count.
 - `RELAY_MAX_PER_CLIENT` and `RELAY_MAX_CONNECTIONS` count client sessions, held ones too.
 - `RELAY_MAX_PER_NAME` caps client sessions per name, 32 by default.
 - Control sockets count per name, not per address: a cluster's connectors may share one.
 - New events: `connector-up` and `connector-down` (name, token name, source, why), and
   `connector-duplicate`. A client that goes while held logs `left`; a session moved logs `handover`.
+- `connector-refused-limit`: a connector refused for a full name, with every address. Alert on it
+  and on `connector-duplicate`: a stolen token may register first and hold both places.
+- At start, a `warning` for each connector line without ranges.
 - `open` and `close` gain `mode: "pair"`, the name, the session and the connector's address.
 - The session is its id's first 8 characters. Never a token, a whole id or data.
 

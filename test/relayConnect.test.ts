@@ -268,6 +268,15 @@ describe('connectRelay', () => {
       [429, 'HTTP 429 (too many connections or failed tokens at the relay)'],
       [429, 'HTTP 429 (too many connections or failed tokens at the relay, retry after 60 s)', 'retry-after: 60\r\n'],
       [503, 'HTTP 503 (ops host prod-eu not connected to this relay)'],
+      // The relay's reason, one fixed word (threat-model review of option B, L2).
+      [503, 'HTTP 503 (ops host prod-eu not connected to this relay)', 'x-md-runbook-reason: no-connector\r\n'],
+      [503, 'HTTP 503 (ops host prod-eu is busy (its connector is at its session limit))', 'x-md-runbook-reason: busy\r\n'],
+      [503, "HTTP 503 (ops host prod-eu: its connector can't reach sshd)", 'x-md-runbook-reason: sshd\r\n'],
+      [503, 'HTTP 503 (ops host prod-eu: its connector went away)', 'x-md-runbook-reason: connector-gone\r\n'],
+      [503, 'HTTP 503 (ops host prod-eu: its connector refused the session)', 'x-md-runbook-reason: refused\r\n'],
+      // Anything else is not printed: the default words.
+      [503, 'HTTP 503 (ops host prod-eu not connected to this relay)', 'x-md-runbook-reason: <script>constructor\r\n'],
+      [503, 'HTTP 503 (ops host prod-eu not connected to this relay)', 'x-md-runbook-reason: constructor\r\n'],
       [504, "HTTP 504 (ops host prod-eu didn't answer)"],
       [410, 'HTTP 410'],
     ];

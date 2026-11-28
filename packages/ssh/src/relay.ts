@@ -113,15 +113,29 @@ export function relayBases(url: string): { ws: string; http: string } {
   return { ws: `${secure ? 'wss' : 'ws'}:${rest}`, http: `${secure ? 'https' : 'http'}:${rest}` };
 }
 
+/**
+ * Why a relay's 503 came, from its x-md-runbook-reason header: one fixed word, mapped here, so
+ * nothing the relay sends is printed as such. An older relay sends none.
+ */
+function unavailable(name: string, reason: string | undefined): string {
+  const words: Record<string, string> = {
+    busy: `ops host ${name} is busy (its connector is at its session limit)`,
+    sshd: `ops host ${name}: its connector can't reach sshd`,
+    'connector-gone': `ops host ${name}: its connector went away`,
+    refused: `ops host ${name}: its connector refused the session`,
+  };
+  return (reason !== undefined && Object.hasOwn(words, reason) ? words[reason] : undefined) ?? `ops host ${name} not connected to this relay`;
+}
+
 /** A refusal of /v1/connect in plain words (docs/design/relay-pairing.md, status codes). */
-function refusal(status: number, name: string, retryAfter: string | undefined): string {
+function refusal(status: number, name: string, retryAfter: string | undefined, reason?: string): string {
   const words: Record<number, string> = {
     400: 'the relay could not use the request',
     401: 'token refused',
     403: `token not allowed for ${name} (or the origin is not allowed)`,
     404: 'this relay has no pairing mode',
     429: `too many connections or failed tokens at the relay${retryAfter ? `, retry after ${retryAfter} s` : ''}`,
-    503: `ops host ${name} not connected to this relay`,
+    503: unavailable(name, reason),
     504: `ops host ${name} didn't answer`,
   };
   return `HTTP ${status}${words[status] ? ` (${words[status]})` : ''}`;
@@ -219,7 +233,8 @@ function tryRelay(relay: RelayEndpoint, name: string, timeoutMs: number): Promis
           res.resume();
           req.destroy();
           const retry = res.headers['retry-after'];
-          fail(new Error(refusal(status, name, typeof retry === 'string' && /^\d{1,6}$/.test(retry) ? retry : undefined)));
+          const reason = res.headers['x-md-runbook-reason'];
+          fail(new Error(refusal(status, name, typeof retry === 'string' && /^\d{1,6}$/.test(retry) ? retry : undefined, typeof reason === 'string' ? reason : undefined)));
         });
         ws.on('error', (e: NodeJS.ErrnoException) => fail(new Error(/handshake has timed out/i.test(e.message) ? timedOut().message : (e.code ?? e.message))));
         ws.once('open', () => {

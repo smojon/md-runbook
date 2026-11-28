@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingHttpHeaders } from 'node:http';
 import { AddressInfo, Server, Socket, connect as connectTcp, createServer } from 'node:net';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { ConnectorEntry, RelayConfig, loadConfig } from '../src/config';
-import { CONNECTOR_SUBPROTOCOL, LogEvent, MAX_CONTROL_FRAME, Relay, SUBPROTOCOL, createRelay, parseProtocols, tokenName } from '../src/relay';
+import { CONNECTOR_SUBPROTOCOL, LogEvent, MAX_CONTROL_FRAME, REASON_HEADER, Relay, SUBPROTOCOL, createRelay, parseProtocols, tokenName } from '../src/relay';
 import { HIGH_WATER } from '../src/splice';
 
 const V1 = 'a-v1-token-of-at-least-24-chars';
@@ -67,6 +68,7 @@ async function startRelay(over: Partial<RelayConfig> = {}, logs: LogEvent[] = []
     maxSessionMs: 60_000,
     connectors,
     clients: [{ token: CLIENT, names: ['prod'] }],
+    v1Names: ['*'],
     relayId: 'r-test',
     ...over,
   };
@@ -347,9 +349,93 @@ describe('relay pairing', () => {
       assert.equal(await client(locked.url, 'prod', { token: CONN, from: '198.51.100.1' }), 401);
       assert.equal(await acceptData(locked.url, 'x', CLIENT, { from: '198.51.100.1' }), 401);
       assert.equal(await client(locked.url, 'prod', { from: '198.51.100.1' }), 429, 'even with the right token');
-      assert.equal(await connector(locked.url, 'prod', CONN, { from: '198.51.100.1' }), 429, 'on every endpoint');
+      assert.equal(await connector(locked.url, 'prod', CONN_B, { from: '198.51.100.1', origin: 'https://x.example' }), 403, 'origin first, as before');
+      assert.equal(await connector(locked.url, 'prod', CLIENT, { from: '198.51.100.1' }), 429, 'a wrong token gets the lockout');
+      assert.equal(await connector(locked.url, 'prod', 'mdrbc-made-up-token-of-24-chars', { from: '198.51.100.1' }), 429);
+      // A valid connector token from its range passes: neighbours behind the cluster's NAT
+      // can't lock the ops host out (threat-model review of option B, M2).
+      const conn = asFake(await connector(locked.url, 'prod', CONN, { from: '198.51.100.1', mode: 'manual' }));
+      void held(locked.url, 'prod', { from: '198.51.100.2' });
+      const s = await conn.session();
+      assert.ok(isWs(await acceptData(locked.url, s.id, CONN, { from: '198.51.100.1' })), 'its data socket too');
+      conn.ws.close();
     } finally {
       await locked.relay.close();
+    }
+    // Not from outside its ranges.
+    const ranged = await startRelay({ maxFailures: 1, connectors: [{ name: 'prod', token: CONN, sources: [{ address: '192.0.2.0', prefix: 24, family: 'ipv4' }] }] });
+    try {
+      assert.equal(await client(ranged.url, 'prod', { token: CONN, from: '198.51.100.1' }), 401);
+      assert.equal(await connector(ranged.url, 'prod', CONN, { from: '198.51.100.1' }), 429);
+    } finally {
+      await ranged.relay.close();
+    }
+  });
+
+  it('v1 tokens reach only the names of RELAY_V1_NAMES in pairing mode (threat-model L3)', async () => {
+    const none = await startRelay({ v1Names: [] });
+    try {
+      asFake(await connector(none.url, 'prod', CONN, { mode: 'manual' }));
+      assert.equal(await client(none.url, 'prod', { token: V1 }), 403);
+    } finally {
+      await none.relay.close();
+    }
+    const listed = await startRelay({ v1Names: ['edge'] });
+    try {
+      asFake(await connector(listed.url, 'edge', CONN_EDGE, { mode: 'manual' }));
+      asFake(await connector(listed.url, 'prod', CONN, { mode: 'manual' }));
+      assert.equal(await client(listed.url, 'prod', { token: V1 }), 403);
+      const r = client(listed.url, 'edge', { token: V1 });
+      await sleep(50);
+      assert.equal(listed.relay.waiting(), 1);
+      void r;
+    } finally {
+      await listed.relay.close();
+    }
+  });
+
+  it('logs connector-refused-limit with every address when a name is full (threat-model M1)', async () => {
+    const logs: LogEvent[] = [];
+    const { relay, url } = await startRelay({}, logs);
+    try {
+      // A stolen token's connectors came first and hold both places.
+      asFake(await connector(url, 'prod', CONN_B, { mode: 'manual', from: '203.0.113.7' }));
+      asFake(await connector(url, 'prod', CONN_B, { mode: 'manual', from: '203.0.113.8' }));
+      assert.ok(logs.some((l) => l.event === 'connector-duplicate' && l.connector === '203.0.113.8' && l.other === '203.0.113.7'));
+      assert.equal(await connector(url, 'prod', CONN, { from: '192.0.2.1' }), 429);
+      const loud = logs.find((l) => l.event === 'connector-refused-limit')!;
+      assert.deepEqual(
+        { name: loud.name, token: loud.token, connector: loud.connector, others: loud.others },
+        { name: 'prod', token: tokenName(CONN), connector: '192.0.2.1', others: '203.0.113.7,203.0.113.8' },
+      );
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('a 503 says why in one fixed word: no connector, busy, sshd, gone (threat-model L2)', async () => {
+    const { relay, url } = await startRelay({ connectors: [{ name: 'prod', token: CONN, sources: [] }] });
+    try {
+      assert.equal(await client(url, 'prod'), 503);
+      assert.equal(refusedHeaders[REASON_HEADER], 'no-connector');
+      const busy = asFake(await connector(url, 'prod', CONN, { mode: 'refuse' }));
+      assert.equal(await client(url, 'prod'), 503);
+      assert.equal(refusedHeaders[REASON_HEADER], 'busy');
+      busy.ws.close();
+      await until(() => relay.connectors() === 0);
+      const conn = asFake(await connector(url, 'prod', CONN, { mode: 'manual' }));
+      const sshdDown = held(url, 'prod');
+      const s = await conn.session();
+      conn.ws.send(JSON.stringify({ t: 'refuse', id: s.id, why: 'sshd' }));
+      assert.equal(await sshdDown, 503);
+      assert.equal(refusedHeaders[REASON_HEADER], 'sshd');
+      const gone = held(url, 'prod');
+      await conn.session();
+      conn.ws.terminate();
+      assert.equal(await gone, 503);
+      assert.equal(refusedHeaders[REASON_HEADER], 'connector-gone');
+    } finally {
+      await relay.close();
     }
   });
 
@@ -1035,15 +1121,40 @@ describe('pairing settings', () => {
     assert.deepEqual(c.tokens, []);
     assert.equal(c.maxPerName, 32);
     assert.equal(c.maxConnectorsPerName, 2);
-    assert.equal(loadConfig({ RELAY_CONNECTORS_FILE: file('c2', `prod ${CONN}\n`), RELAY_TOKEN: V1, RELAY_ID: 'r1' }).relayId, 'r1');
+    assert.equal(loadConfig({ RELAY_CONNECTORS_FILE: file('c2', `prod ${CONN}\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*', RELAY_ID: 'r1' }).relayId, 'r1');
+  });
+
+  it('pairing mode needs a client; RELAY_V1_NAMES opens names to v1 tokens (threat-model L3)', () => {
+    const conns = file('v1', `prod ${CONN} 192.0.2.0/24\n`);
+    assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1 }), /needs a client: RELAY_CLIENTS_FILE, or RELAY_V1_NAMES/);
+    assert.deepEqual(loadConfig({ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1, RELAY_V1_NAMES: 'prod, edge' }).v1Names, ['prod', 'edge']);
+    assert.deepEqual(loadConfig({ RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('v1c', `${CLIENT} prod\n`), RELAY_TOKEN: V1, RELAY_TARGETS: 'a:22' }).v1Names, []);
+    assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1, RELAY_V1_NAMES: 'Prod' }), /RELAY_V1_NAMES: "Prod" is not a name/);
+    assert.throws(() => loadConfig({ RELAY_TOKEN: V1, RELAY_TARGETS: 'a:22', RELAY_V1_NAMES: '*' }), /RELAY_V1_NAMES needs RELAY_CONNECTORS_FILE/);
+    assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('v1d', `${CLIENT} prod\n`), RELAY_V1_NAMES: '*' }), /RELAY_V1_NAMES needs RELAY_TOKEN/);
+  });
+
+  it('warns at start about a connector line without source ranges, never saying the token (threat-model M1)', async () => {
+    const env = { ...process.env, RELAY_PORT: '0', RELAY_CONNECTORS_FILE: file('w1', `prod ${CONN}\nedge ${CONN_EDGE} 192.0.2.0/24\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' };
+    const child = spawn(process.execPath, [join(__dirname, '..', 'src', 'main.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', (b: Buffer) => (out += b.toString()));
+    try {
+      await until(() => out.includes('"listening"'), 10_000);
+    } finally {
+      child.kill();
+    }
+    const warnings = out.split('\n').filter((l) => l.includes('"warning"')).map((l) => JSON.parse(l) as Msg);
+    assert.deepEqual(warnings.map((w) => w.name), ['prod']);
+    assert.ok(!out.includes(CONN) && !out.includes(V1));
   });
 
   it('refuses a token twice, across kinds, without saying it', () => {
     const conns = file('c3', `prod ${CONN}\n`);
     for (const env of [
-      { RELAY_CONNECTORS_FILE: file('c4', `prod ${CONN}\nedge ${CONN}\n`), RELAY_TOKEN: V1 },
+      { RELAY_CONNECTORS_FILE: file('c4', `prod ${CONN}\nedge ${CONN}\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' },
       { RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('k2', `${CLIENT} prod\n${CLIENT} edge\n`) },
-      { RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('k3', `${V1} prod\n`), RELAY_TOKEN: V1 },
+      { RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('k3', `${V1} prod\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' },
     ]) {
       let message = '';
       assert.throws(() => loadConfig(env), (e: Error) => ((message = e.message), /same token/.test(e.message)));
@@ -1052,7 +1163,7 @@ describe('pairing settings', () => {
     // Repeats among the v1 variables worked before, and mean the same: still fine.
     assert.ok(loadConfig({ RELAY_TOKEN: V1, RELAY_TOKENS: V1, RELAY_TARGETS: 'a:22' }));
     // createRelay refuses it too, for a config built elsewhere.
-    const base = loadConfig({ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1 });
+    const base = loadConfig({ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' });
     assert.throws(() => createRelay({ ...base, clients: [{ token: CONN, names: ['*'] }] }, '0'), /twice/);
   });
 
@@ -1061,9 +1172,9 @@ describe('pairing settings', () => {
     const ctok = 'cd'.repeat(32);
     const short = 'A_32_character_client_token_xyz1';
     for (const [env, re, secret] of [
-      [{ RELAY_CONNECTORS_FILE: file('s1', `${tok} prod\n`), RELAY_TOKEN: V1 }, /line 1: field 1 \(it looks like a token: columns swapped\?\) is not a name/, tok],
+      [{ RELAY_CONNECTORS_FILE: file('s1', `${tok} prod\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }, /line 1: field 1 \(it looks like a token: columns swapped\?\) is not a name/, tok],
       [{ RELAY_CONNECTORS_FILE: file('s2', `prod ${CONN}\n`), RELAY_CLIENTS_FILE: file('s3', `${ctok} ${short}\n`) }, /field 2 \(it looks like a token/, short],
-      [{ RELAY_CONNECTORS_FILE: file('s4', `prod ${CONN} ${tok}\n`), RELAY_TOKEN: V1 }, /field 3 \(it looks like a token/, tok],
+      [{ RELAY_CONNECTORS_FILE: file('s4', `prod ${CONN} ${tok}\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }, /field 3 \(it looks like a token/, tok],
     ] as const) {
       let message = '';
       assert.throws(() => loadConfig(env), (e: Error) => ((message = e.message), re.test(e.message)), JSON.stringify(re));
@@ -1074,8 +1185,8 @@ describe('pairing settings', () => {
   it('refuses a token starting with # in the files, where # starts a comment (review)', () => {
     // Not in the variables: there # never made a comment, and such a token worked before.
     assert.ok(loadConfig({ RELAY_TOKEN: `#${V1}`, RELAY_TARGETS: 'a:22' }));
-    assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('h1', `prod mdrbc-x\nedge #${CONN}\n`), RELAY_TOKEN: V1 }), /line 1: the token must be at least 24/);
-    assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('h2', `edge #${CONN}\n`), RELAY_TOKEN: V1 }), /line 1: the token must not start with #/);
+    assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('h1', `prod mdrbc-x\nedge #${CONN}\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }), /line 1: the token must be at least 24/);
+    assert.throws(() => loadConfig({ RELAY_CONNECTORS_FILE: file('h2', `edge #${CONN}\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }), /line 1: the token must not start with #/);
   });
 
   it('connector tokens start with mdrbc-, and no other token does', () => {
@@ -1088,23 +1199,23 @@ describe('pairing settings', () => {
   it('refuses lines it cannot read, naming the line, never the token', () => {
     const conns = file('c7', `prod ${CONN}\n`);
     for (const [env, re] of [
-      [{ RELAY_CONNECTORS_FILE: file('c8', `# c\nProd ${CONN}\n`), RELAY_TOKEN: V1 }, /line 2: "Prod" is not a name/],
-      [{ RELAY_CONNECTORS_FILE: file('c9', `prod\n`), RELAY_TOKEN: V1 }, /line 1: expected/],
-      [{ RELAY_CONNECTORS_FILE: file('c10', `prod mdrbc-short\n`), RELAY_TOKEN: V1 }, /line 1: the token must be at least 24/],
-      [{ RELAY_CONNECTORS_FILE: file('c11', `prod ${CONN} 10.0.0.0/33\n`), RELAY_TOKEN: V1 }, /"10.0.0.0\/33" is not an address/],
-      [{ RELAY_CONNECTORS_FILE: file('c12', `prod ${CONN} example.net\n`), RELAY_TOKEN: V1 }, /is not an address/],
-      [{ RELAY_CONNECTORS_FILE: file('c12z', `prod ${CONN} fe80::1%eth0\n`), RELAY_TOKEN: V1 }, /"fe80::1%eth0" is not an address/],
-      [{ RELAY_CONNECTORS_FILE: file('c13', `# nothing\n`), RELAY_TOKEN: V1 }, /names no connector/],
+      [{ RELAY_CONNECTORS_FILE: file('c8', `# c\nProd ${CONN}\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }, /line 2: "Prod" is not a name/],
+      [{ RELAY_CONNECTORS_FILE: file('c9', `prod\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }, /line 1: expected/],
+      [{ RELAY_CONNECTORS_FILE: file('c10', `prod mdrbc-short\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }, /line 1: the token must be at least 24/],
+      [{ RELAY_CONNECTORS_FILE: file('c11', `prod ${CONN} 10.0.0.0/33\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }, /"10.0.0.0\/33" is not an address/],
+      [{ RELAY_CONNECTORS_FILE: file('c12', `prod ${CONN} example.net\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }, /is not an address/],
+      [{ RELAY_CONNECTORS_FILE: file('c12z', `prod ${CONN} fe80::1%eth0\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }, /"fe80::1%eth0" is not an address/],
+      [{ RELAY_CONNECTORS_FILE: file('c13', `# nothing\n`), RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }, /names no connector/],
       [{ RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('k5', `${CLIENT}\n`) }, /RELAY_CLIENTS_FILE line 1: expected/],
       [{ RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('k6', `${CLIENT} prod,Bad\n`) }, /"Bad" is not a name/],
       [{ RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('k7', `${CLIENT} *,prod\n`) }, /"\*" is not a name/],
       [{ RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('k8', `${CLIENT}= prod\n`) }, /letters, digits/],
-      [{ RELAY_CLIENTS_FILE: file('k9', `${CLIENT} prod\n`), RELAY_TARGETS: 'a:22', RELAY_TOKEN: V1 }, /needs RELAY_CONNECTORS_FILE/],
+      [{ RELAY_CLIENTS_FILE: file('k9', `${CLIENT} prod\n`), RELAY_TARGETS: 'a:22', RELAY_TOKEN: V1, RELAY_V1_NAMES: '*' }, /needs RELAY_CONNECTORS_FILE/],
       [{ RELAY_CONNECTORS_FILE: conns, RELAY_CLIENTS_FILE: file('k10', `${CLIENT} prod\n`), RELAY_TARGETS: 'a:22' }, /RELAY_TARGETS needs RELAY_TOKEN/],
       [{ RELAY_CONNECTORS_FILE: conns }, /RELAY_TOKEN/],
-      [{ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1, RELAY_MAX_PER_NAME: '0' }, /RELAY_MAX_PER_NAME/],
-      [{ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1, RELAY_MAX_CONNECTORS_PER_NAME: '0' }, /RELAY_MAX_CONNECTORS_PER_NAME/],
-      [{ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1, RELAY_MAX_PER_NAME: '2.5' }, /RELAY_MAX_PER_NAME/],
+      [{ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1, RELAY_V1_NAMES: '*', RELAY_MAX_PER_NAME: '0' }, /RELAY_MAX_PER_NAME/],
+      [{ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1, RELAY_V1_NAMES: '*', RELAY_MAX_CONNECTORS_PER_NAME: '0' }, /RELAY_MAX_CONNECTORS_PER_NAME/],
+      [{ RELAY_CONNECTORS_FILE: conns, RELAY_TOKEN: V1, RELAY_V1_NAMES: '*', RELAY_MAX_PER_NAME: '2.5' }, /RELAY_MAX_PER_NAME/],
     ] as const) {
       let message = '';
       assert.throws(() => loadConfig(env), (e: Error) => ((message = e.message), re.test(e.message)), JSON.stringify(env));

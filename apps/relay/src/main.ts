@@ -13,6 +13,11 @@ try {
   console.error(`md-runbook relay: ${e instanceof Error ? e.message : String(e)}`);
   process.exit(2);
 }
+// A connector line without source ranges takes its token from anywhere (threat-model review of
+// option B, M1): said at every start, never the token.
+for (const c of config.connectors ?? [])
+  if (c.sources.length === 0)
+    console.log(JSON.stringify({ t: new Date().toISOString(), event: 'warning', why: 'connector line without source ranges: its token works from any address', name: c.name }));
 const relay = createRelay(config, version);
 relay.server.listen(config.port, config.host, () => {
   console.log(

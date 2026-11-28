@@ -55,6 +55,8 @@ export interface RelayConfig {
   /** Pairing mode (docs/design/relay-pairing.md): on when there is a connector. */
   connectors?: readonly ConnectorEntry[];
   clients?: readonly ClientEntry[];
+  /** The names v1 tokens reach in pairing mode (RELAY_V1_NAMES); `['*']`: all; none by default. */
+  v1Names?: readonly string[];
   /** Client sessions per connector name, waiting ones included. */
   maxPerName?: number;
   /** Live control connections per connector name. */
@@ -189,6 +191,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
   const clients = env.RELAY_CLIENTS_FILE ? readClients(env.RELAY_CLIENTS_FILE) : [];
   if (env.RELAY_CONNECTORS_FILE && connectors.length === 0) throw new Error('RELAY_CONNECTORS_FILE names no connector');
   if (env.RELAY_CLIENTS_FILE && connectors.length === 0) throw new Error('RELAY_CLIENTS_FILE needs RELAY_CONNECTORS_FILE: client tokens open /v1/connect only');
+  const v1Names = list(env.RELAY_V1_NAMES);
+  if (v1Names.length > 0) {
+    if (connectors.length === 0) throw new Error('RELAY_V1_NAMES needs RELAY_CONNECTORS_FILE: it names the pairing names v1 tokens may reach');
+    if (!(v1Names.length === 1 && v1Names[0] === '*')) {
+      const bad = v1Names.find((x) => !NAME.test(x));
+      if (bad !== undefined) throw new Error(`RELAY_V1_NAMES: ${shown(bad, 1)} is not a name, nor *`);
+    }
+  }
 
   if (tokens.length === 0 && clients.length === 0)
     throw new Error('Set RELAY_TOKEN (or RELAY_TOKENS / RELAY_TOKEN_FILE, or RELAY_CLIENTS_FILE): the relay never runs without a token');
@@ -215,6 +225,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
   const bad = targets.find((t) => !isTargetSpec(t));
   if (bad !== undefined) throw new Error(`RELAY_TARGETS: ${JSON.stringify(bad)} is not host:port`);
   if (targets.length > 0 && tokens.length === 0) throw new Error('RELAY_TARGETS needs RELAY_TOKEN (or RELAY_TOKENS / RELAY_TOKEN_FILE): client tokens open /v1/connect only');
+  if (v1Names.length > 0 && tokens.length === 0) throw new Error('RELAY_V1_NAMES needs RELAY_TOKEN (or RELAY_TOKENS / RELAY_TOKEN_FILE): it is about v1 tokens');
+  if (connectors.length > 0 && clients.length === 0 && (tokens.length === 0 || v1Names.length === 0))
+    throw new Error('Pairing mode needs a client: RELAY_CLIENTS_FILE, or RELAY_V1_NAMES for the v1 tokens (they reach no name without it)');
 
   return {
     host: env.RELAY_HOST ?? '127.0.0.1',
@@ -235,6 +248,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     maxSessionMs: num(env, 'RELAY_MAX_SESSION_SECONDS', 24 * 3600, 60, MAX_TIMER_SECONDS) * 1000,
     connectors,
     clients,
+    v1Names,
     maxPerName: num(env, 'RELAY_MAX_PER_NAME', 32),
     maxConnectorsPerName: num(env, 'RELAY_MAX_CONNECTORS_PER_NAME', 2),
     relayId: env.RELAY_ID || hostname(),
