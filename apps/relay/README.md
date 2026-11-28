@@ -7,7 +7,8 @@ bytes to one of your SSH servers.
 SSH runs in the browser. The relay only ever sees encrypted SSH traffic. It does see which
 address connects to which server, and when, and that is all it logs.
 
-The phone apps connect directly and need no relay.
+The phone apps connect to SSH servers directly, without a relay. An ops host that only dials out
+(pairing mode) they can't reach yet: planned for 0.38.
 
 ## What keeps it from being an open proxy
 
@@ -16,6 +17,11 @@ The phone apps connect directly and need no relay.
   WebSocket subprotocol, so it never appears in URLs.
   - [Caddyfile.example](Caddyfile.example) writes it as `REDACTED` in Caddy's access log.
   - Caddy's global `debug` option logs the header elsewhere, unfiltered: leave it off.
+  - Other reverse proxies: never log `Sec-WebSocket-Protocol`. nginx: keep
+    `$http_sec_websocket_protocol` out of `log_format`. Traefik: keep the access log's header
+    fields at their default, `drop`.
+  - The relay's log holds client addresses, names and times, never tokens. Keep it only as long
+    as your log policy says.
 - **Origins.** With `RELAY_ORIGINS` set, only pages from those origins may connect.
 - **Limits.** Connections are capped in total and per client address. An address that fails the
   token check 10 times in 10 minutes is refused for the rest of that window.
