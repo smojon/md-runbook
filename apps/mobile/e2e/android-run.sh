@@ -72,10 +72,11 @@ if [ "$status" != 0 ] && [ -f "$out/maestro.xml" ] && flows="$(failed_flows)"; t
   echo "::warning::Flows failed: $(cut -f1 <<<"$flows" | paste -sd ' ' -); trying each once more, alone"
   status=0
   while IFS=$'\t' read -r flow file; do
-    # Start clean: no app left running, no system dialog over it.
-    adb shell am force-stop dev.mdrunbook.app >/dev/null 2>&1 || true
-    adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
-    adb shell log -t e2e "dev.mdrunbook e2e: retrying $flow" >/dev/null 2>&1 || true
+    # Start clean: no app left running, no system dialog over it. adb shell reads stdin, which is
+    # the list of flows here: </dev/null, or the first adb call eats the rest of the list.
+    adb shell am force-stop dev.mdrunbook.app </dev/null >/dev/null 2>&1 || true
+    adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS </dev/null >/dev/null 2>&1 || true
+    adb shell log -t e2e "dev.mdrunbook e2e: retrying $flow" </dev/null >/dev/null 2>&1 || true
     run_flows "$out/maestro-retry-$flow.xml" "$out/retry-$flow" "$file" </dev/null 2>&1 | tee "$out/maestro-retry-$flow.log"
     if [ "${PIPESTATUS[0]}" = 0 ]; then
       echo "::warning::$flow passed on its second try"
