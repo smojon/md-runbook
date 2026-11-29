@@ -110,14 +110,15 @@ export async function secretKeys(): Promise<string[]> {
 // ---- for the start-up check only (./freshInstall): these don't wait for it ----
 
 /**
- * Whether a version with the start-up check ran here before: its mark, or the index (0.38 and
- * earlier wrote neither). Throws when the store can't be read: then nothing is wiped.
+ * Whether a version with the start-up check ran here before: its mark only. Not the index: a write
+ * after a check that failed (no kv marker yet) makes one, and 0.38 and earlier wrote neither.
+ * Throws when the store can't be read: then nothing is wiped.
  */
 export async function installSeen(): Promise<boolean> {
-  return (await raw.getSecret(SEEN_KEY)) !== null || (await raw.getSecret(INDEX_KEY)) !== null;
+  return (await raw.getSecret(SEEN_KEY)) !== null;
 }
 
-/** Mark this install as checked (on every start once the check passed). */
+/** Mark this install as checked: only once the kv marker is in place (./freshInstall). */
 export async function markInstallSeen(): Promise<void> {
   if ((await raw.getSecret(SEEN_KEY)) === null) await raw.setSecret(SEEN_KEY, String(Date.now()));
 }

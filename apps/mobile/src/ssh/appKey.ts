@@ -211,8 +211,8 @@ export async function setKeyNeedsUser(on: boolean): Promise<AppKey> {
     cached = Promise.resolve({ pair, storage: 'passkey' });
     return cached;
   }
-  setOutputSetting('keyNeedsUser', on);
   await disconnectAll();
+  setOutputSetting('keyNeedsUser', on);
   await resetAppKey();
   return appKeyInfo();
 }

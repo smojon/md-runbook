@@ -6,8 +6,9 @@
  * At start, before any secret is read (storage/secure waits for this), on iOS only:
  * - the install marker is in kv: nothing to do (the secure store's mark is written if missing);
  * - wiped only with all four: no kv marker, nothing in kv, no runbook copy, and positive proof
- *   in the secure store that a version with this check ran here before (its mark, or the index
- *   of keys: 0.38 and earlier wrote neither). Every key the index lists, the fixed keys and the
+ *   in the secure store that a version with this check ran here before: its mark, written only
+ *   once the kv marker is in place (never the key index: a write after a failed check makes one,
+ *   and 0.38 and earlier wrote neither). Every key the index lists, the fixed keys and the
  *   hardware key go. The kv marker is written first: a wipe that fails part way leaves leftovers
  *   behind, never a key made after it;
  * - anything else (kv holds a key, a runbook copy is kept, or no proof): an existing install.
@@ -21,6 +22,10 @@
  * & settings, no host saved yet) looks the same, and its key is on servers already. Those leftovers
  * that are named by kv values stay unused anyway: a secret is read only for a name kv lists
  * (secrets/store.ts), and each relay token needs its address.
+ *
+ * Accepted too: restoring an encrypted backup to the same iPhone brings back the Keychain (the
+ * mark) and the documents, but not kv (kept out of backups). With no runbook copy that counts as a
+ * reinstall and wipes; the hosts and relays are gone with kv anyway.
  *
  * Not on Android: an uninstall clears the Keystore and expo-secure-store's data is kept out of
  * backups, so a wipe there could only delete something real. Not on the web: nothing outlives

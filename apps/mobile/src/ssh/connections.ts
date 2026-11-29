@@ -38,6 +38,24 @@ const signatureOf = (h: Host, shells: RunbookShells | undefined): string =>
   `${h.hostname}:${h.port}:${h.username}:${h.hostKey ?? ''}:${shells?.unix ?? ''}:${shells?.powershell ?? ''}`;
 const keyOf = (hostId: string, runbookId: string): string => `${hostId}\n${runbookId}`;
 const entries = new Map<string, Entry>();
+/** Goes up with each disconnectAll: a connection set up across one is not kept (it has the old key or route). */
+let generation = 0;
+/** How long a close is waited for: on a dead relay it may never finish (the channel waits for its send lock). */
+const CLOSE_WAIT_MS = 3000;
+
+/** Close a session, waiting at most CLOSE_WAIT_MS: the caller goes on; the close may finish later. */
+function closeSoon(session: RemoteSession): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, CLOSE_WAIT_MS);
+    void session
+      .close()
+      .catch(() => undefined)
+      .then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+  });
+}
 
 /** FNV-1a of a token: the signature never holds a token, though it stays in memory. */
 function digestOf(s: string): string {
@@ -63,6 +81,7 @@ async function routeSignature(h: Host): Promise<string> {
  * key's certificate (attached, replaced or removed), or the route (a relay, its token).
  */
 export async function connectionFor(host: Host, runbookId: string, shells?: RunbookShells): Promise<Connection> {
+  const started = generation;
   await loadAppCert();
   const cert = appCert();
   const signature = `${signatureOf(host, shells)}:${cert ? `${cert.caFingerprint}/${cert.serial}/${cert.validBefore}` : ''}:${await routeSignature(host)}`;
@@ -72,6 +91,8 @@ export async function connectionFor(host: Host, runbookId: string, shells?: Runb
   if (existing) void existing.session.close().catch(() => undefined);
   // The key's certificate first, when there is one (hosts that trust a CA).
   const [key, ...moreKeys] = await loginKeys(await appKey());
+  // All shells were closed meanwhile (Forget relays and keys, a new key): this one would have the old key or route.
+  if (generation !== started) throw new Error('connections were closed while this one was set up: run again');
   const entry: Entry = {
     hostId: host.id,
     runbookId,
@@ -106,11 +127,16 @@ export function isConnected(hostId: string, runbookId?: string): boolean {
 export async function disconnect(hostId: string, runbookId?: string): Promise<void> {
   const gone = matching(hostId, runbookId);
   for (const e of gone) entries.delete(keyOf(e.hostId, e.runbookId));
-  await Promise.all(gone.map((e) => e.session.close().catch(() => undefined)));
+  await Promise.all(gone.map((e) => closeSoon(e.session)));
 }
 
+/**
+ * Close every shell. The shells are forgotten at once (and any being set up is not kept); the
+ * closes are waited for a few seconds at most, so a dead relay never stalls the caller.
+ */
 export async function disconnectAll(): Promise<void> {
   const all = [...entries.values()];
   entries.clear();
-  await Promise.all(all.map((e) => e.session.close().catch(() => undefined)));
+  generation++;
+  await Promise.all(all.map((e) => closeSoon(e.session)));
 }

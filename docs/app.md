@@ -488,7 +488,8 @@ An [ops host that only dials out](features/ops-outbound.md) has no port to reach
   - the hosts reached through a relay, with their trusted keys (pairing again adds them back);
   - this app's SSH key and its certificate: put the new key on your hosts.
 
-  Stored secrets and library tokens have their own **Forget**.
+  It also closes open shells, so running steps stop. Stored secrets and library tokens have their
+  own **Forget**.
 
 What the errors mean (the same as in VS Code):
 

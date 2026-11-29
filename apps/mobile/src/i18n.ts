@@ -607,6 +607,7 @@ const en = {
             : `Removes the ${hosts} hosts reached through a relay, with their trusted keys.`,
         ]),
     'Throws away this app’s SSH key: hosts and signature checks need the new one.',
+    'Closes open shells: running steps stop.',
     'Pair again to set up relays and hosts.',
   ],
   relayForgetGo: 'Forget',

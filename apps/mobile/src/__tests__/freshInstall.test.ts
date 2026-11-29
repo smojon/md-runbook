@@ -134,6 +134,28 @@ describe('the start-up check', () => {
     expect(removeHardwareKey).not.toHaveBeenCalled();
   });
 
+  it('a 0.38 upgrade whose marker write fails: the index it seeded is no proof, the next start keeps everything', async () => {
+    await SecureStore.setItemAsync('app-key.pkcs8', 'PEM');
+    jest.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error('disk full'));
+    expect(await checkInstall()).toBe('failed');
+    expect(await SecureStore.getItemAsync(INDEX)).not.toBeNull();
+    expect(await SecureStore.getItemAsync(SEEN)).toBeNull();
+    relaunch();
+    expect(await checkInstall()).toBe('existing');
+    expect(await getSecret('app-key.pkcs8')).toBe('PEM');
+    expect(removeHardwareKey).not.toHaveBeenCalled();
+  });
+
+  it('a failed check, then a secret written (the index made): the next start keeps everything', async () => {
+    jest.mocked(AsyncStorage.getAllKeys).mockRejectedValueOnce(new Error('disk'));
+    expect(await checkInstall()).toBe('failed');
+    await setSecret('ai.anthropicKey', 'sk-test');
+    expect(await SecureStore.getItemAsync(INDEX)).not.toBeNull();
+    expect(await checkInstall()).toBe('existing');
+    expect(await getSecret('ai.anthropicKey')).toBe('sk-test');
+    expect(removeHardwareKey).not.toHaveBeenCalled();
+  });
+
   it('Android (and the web) never wipe: an uninstall clears the Keystore there', async () => {
     await seenBefore();
     await SecureStore.setItemAsync('app-key.pkcs8', 'PEM');

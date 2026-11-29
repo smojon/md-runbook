@@ -1,7 +1,9 @@
 import type { Host } from '../hosts/store';
-import { connectionFor, disconnect, isConnected } from '../ssh/connections';
+import { appKey } from '../ssh/appKey';
+import { connectionFor, disconnect, disconnectAll, isConnected } from '../ssh/connections';
+import { forgetRelaysAndKeys } from '../ssh/forgetRelays';
 
-jest.mock('../ssh/appKey', () => ({ appKey: jest.fn(async () => ({})) }));
+jest.mock('../ssh/appKey', () => ({ appKey: jest.fn(async () => ({})), resetAppKey: jest.fn(async () => undefined) }));
 jest.mock('../ssh/transport', () => ({ openTransport: jest.fn() }));
 jest.mock('@md-runbook/ssh', () => ({
   hostKeyId: (line: string) => line,
@@ -35,5 +37,33 @@ describe('connections', () => {
     await disconnect(host.id);
     expect(b.session.close).toHaveBeenCalled();
     expect(isConnected(host.id)).toBe(false);
+  });
+
+  it('a close that never finishes (a dead relay) holds nothing up: Forget relays and keys still ends', async () => {
+    jest.useFakeTimers();
+    try {
+      const a = await connectionFor(host, 'r-hang');
+      a.session.close = jest.fn(() => new Promise<void>(() => undefined));
+      const done = forgetRelaysAndKeys();
+      expect(isConnected(host.id)).toBe(false);
+      await jest.advanceTimersByTimeAsync(3000);
+      await expect(done).resolves.toEqual({ hosts: [] });
+      expect(a.session.close).toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a connection being set up while all are closed is not kept (old key or route)', async () => {
+    let giveKey!: (k: Awaited<ReturnType<typeof appKey>>) => void;
+    jest.mocked(appKey).mockImplementationOnce(() => new Promise((r) => (giveKey = r)) as ReturnType<typeof appKey>);
+    const setting = connectionFor(host, 'r-late');
+    await new Promise((r) => setTimeout(r, 0));
+    await disconnectAll();
+    giveKey({} as Awaited<ReturnType<typeof appKey>>);
+    await expect(setting).rejects.toThrow(/closed while this one was set up/);
+    expect(isConnected(host.id, 'r-late')).toBe(false);
+    // The next try sets up a new one.
+    expect((await connectionFor(host, 'r-late')).session.isConnected).toBe(true);
   });
 });
