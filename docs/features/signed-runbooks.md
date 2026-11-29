@@ -90,9 +90,9 @@ Sign in VS Code or on the command line for that check.
     [Trusted signers](../app.md#trusted-signers).
   - In the app, a team library copy's signed name must also fit its library path. When the
     library's own copy there checks out, it is the reference: same name, and not older.
-  - Its version can't be older than one seen from the library either.
-  - A block is tied to the file by that copy, by the path's own name (`ops/deploy` for
-    `ops/deploy.md`), or by a name seen at that path.
+  - In the app, a library copy's version can't be older than one seen from the library.
+  - What ties a block to the file: that copy, the path's own name, or a name seen at that path.
+    The path's own name of `ops/deploy.md` is `ops/deploy`.
   - Otherwise the app's card shows what it keeps, with **Sign as new**. A signature it can't use
     is named with the reason, and it asks as on a first signing.
 - **Signing into a signed copy** (`--out signed/deploy.md`): that copy is the reference, when its
