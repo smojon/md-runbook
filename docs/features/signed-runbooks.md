@@ -159,7 +159,7 @@ jobs:
           path: signed
           persist-credentials: false
       # A pinned release, never md-runbook from the merged repository: a pull request could change it.
-      - run: npm install -g --ignore-scripts md-runbook@0.39.0
+      - run: npm install -g --ignore-scripts md-runbook@0.40.0
       - run: |
           key="$RUNNER_TEMP/runbook-signing-key"
           trap 'rm -f "$key"' EXIT
@@ -380,7 +380,7 @@ The gate is one static binary:
 - installed as [apps/gate](../../apps/gate/README.md) says. In short:
 
 ```sh
-v=0.39.0                           # the release you install
+v=0.40.0                           # the release you install
 f=md-runbook-gate-linux-amd64      # or -linux-arm64, -darwin-amd64, -darwin-arm64
 base=https://github.com/smojon/md-runbook/releases/download/v$v
 curl -fsSL -O "$base/$f" -O "$base/SHA256SUMS"

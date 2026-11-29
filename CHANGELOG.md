@@ -2,10 +2,14 @@
 
 ## Unreleased
 
+## 0.40.0
+
 What's new:
 - **The relay reloads its token files on `SIGHUP`,** without a restart. See
   [Relay: reload tokens](#relay-reload-tokens).
 - **`RELAY_MAX_PER_TOKEN`** caps the sessions of one relay token, from every address.
+- **No SSH session keeps the old key** after the app's Forget relays and keys or a key change.
+  See [App and VS Code: sessions](#app-and-vs-code-sessions).
 
 ### Relay: reload tokens
 
