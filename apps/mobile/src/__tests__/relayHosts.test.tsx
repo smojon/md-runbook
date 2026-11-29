@@ -334,7 +334,7 @@ describe('sharing and pairing carry the route', () => {
     setPendingPairing(encodePairing({ relay: relays[0]!.url, token: TOKEN, relays, hosts: [{ ...ops, hostKey: KEY }] }), 'code');
     await render(<PairScreen />);
     expect(screen.getByText(/r1\.example\.net and wss:\/\/r2\.example\.net/)).toBeTruthy();
-    expect(screen.getByTestId('pair-trust-relay-keys').props.accessibilityState).toMatchObject({ checked: true });
+    await waitFor(() => expect(screen.getByTestId('pair-trust-key-ops-prod').props.accessibilityState).toMatchObject({ checked: true }));
     await act(async () => {
       await fireEvent.press(screen.getByTestId('pair-go'));
     });
@@ -355,7 +355,7 @@ describe('sharing and pairing carry the route', () => {
     const db = { name: 'db-1', hostname: 'db.corp', port: 22, username: 'ops', group: 'prod', hostKey: 'ecdsa-sha2-nistp256 AAAAother=' };
     setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [{ ...ops, hostKey: KEY }, db] }), 'code');
     await render(<PairScreen />);
-    expect(screen.getByTestId('pair-trust-relay-keys').props.accessibilityState).toMatchObject({ checked: true });
+    await waitFor(() => expect(screen.getByTestId('pair-trust-key-ops-prod').props.accessibilityState).toMatchObject({ checked: true }));
     expect(screen.getByTestId('pair-trust-keys').props.accessibilityState).toMatchObject({ checked: false });
     await waitFor(() => expect(screen.getByTestId('pair-fp-ops-prod')).toHaveTextContent(/^SHA256:/));
     expect(screen.getByTestId('pair-fp-db-1')).toHaveTextContent(/^SHA256:/);
@@ -372,12 +372,67 @@ describe('sharing and pairing carry the route', () => {
   it('a link (anyone can send one): no key trusted by default, behind a relay or not', async () => {
     setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [{ ...ops, hostKey: KEY }] }), 'link');
     await render(<PairScreen />);
-    expect(screen.getByTestId('pair-trust-relay-keys').props.accessibilityState).toMatchObject({ checked: false });
+    expect(screen.getByTestId('pair-trust-key-ops-prod').props.accessibilityState).toMatchObject({ checked: false });
+    expect(screen.getByTestId('pair-not-ticked-ops-prod')).toHaveTextContent(t.pairKeyNotTicked.link);
     await act(async () => {
       await fireEvent.press(screen.getByTestId('pair-go'));
     });
     await waitFor(() => expect(screen.getByTestId('pair-done')).toBeTruthy());
     expect(getHosts()[0]?.hostKey).toBeUndefined();
+  });
+
+  it('two hosts of one name (whatever the case) are refused: the second can’t stand in for the first', async () => {
+    const evil = { name: 'db', hostname: 'db.corp', port: 22, username: 'ops', group: 'prod', hostKey: 'ecdsa-sha2-nistp256 AAAAevil=' };
+    const relayDb = { ...ops, name: 'DB', hostKey: KEY };
+    const code = encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [evil, relayDb] });
+    expect(decodePairing(code)).toEqual({ error: expect.stringMatching(/two hosts named DB/) });
+    expect(readHosts(JSON.stringify({ format: 'md-runbook hosts v1', hosts: [evil, { ...evil, name: 'DB' }] }))).toEqual({
+      error: expect.stringMatching(/two hosts named DB/),
+    });
+    setPendingPairing(code, 'code');
+    await render(<PairScreen />);
+    expect(screen.getByTestId('pair-problem')).toHaveTextContent(/two hosts named DB/);
+    expect(screen.queryByTestId('pair-go')).toBeNull();
+    expect(getHosts()).toEqual([]);
+  });
+
+  it('a relay host that joins your group, or comes with other relays, waits for your tick; says why', async () => {
+    addHost({ ...web1, name: 'mine', group: 'prod' });
+    const joining = { ...ops, name: 'ops-join', relayName: 'join', group: 'prod', hostKey: KEY };
+    const plain = { ...ops, hostKey: 'ecdsa-sha2-nistp256 AAAAplain=' };
+    setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [joining, plain] }), 'code');
+    await render(<PairScreen />);
+    await waitFor(() => expect(screen.getByTestId('pair-trust-key-ops-prod').props.accessibilityState).toMatchObject({ checked: true }));
+    expect(screen.getByTestId('pair-trust-key-ops-join').props.accessibilityState).toMatchObject({ checked: false });
+    expect(screen.getByTestId('pair-not-ticked-ops-join')).toHaveTextContent(t.pairKeyNotTicked.joins('prod'));
+    // An explicit tick trusts it.
+    await act(async () => {
+      await fireEvent(screen.getByTestId('pair-trust-key-ops-join'), 'valueChange', true);
+    });
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('pair-go'));
+    });
+    await waitFor(() => expect(screen.getByTestId('pair-done')).toBeTruthy());
+    expect(getHosts().find((h) => h.name === 'ops-join')?.hostKey).toBe(KEY);
+    expect(getHosts().find((h) => h.name === 'ops-prod')?.hostKey).toBe('ecdsa-sha2-nistp256 AAAAplain=');
+  });
+
+  it('a code that changes the relays set up here: no relay host’s key ticked by default', async () => {
+    await setRelayList([{ url: 'wss://r2.example.net', token: TOKEN2 }]);
+    setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [{ ...ops, hostKey: KEY }] }), 'code');
+    await render(<PairScreen />);
+    await waitFor(() => expect(screen.getByTestId('pair-not-ticked-ops-prod')).toHaveTextContent(t.pairKeyNotTicked.relays));
+    expect(screen.getByTestId('pair-trust-key-ops-prod').props.accessibilityState).toMatchObject({ checked: false });
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('pair-go'));
+    });
+    await waitFor(() => expect(screen.getByTestId('pair-done')).toBeTruthy());
+    expect(getHosts()[0]?.hostKey).toBeUndefined();
+  });
+
+  it('on a phone, a code whose relay is ws:// says why it can’t be used', () => {
+    expect(decodePairing(encodePairing({ relay: 'ws://localhost:8080', token: TOKEN }))).toEqual({ problem: 'phone-cleartext' });
+    expect(t.pairProblem['phone-cleartext']).toMatch(/wss:\/\//);
   });
 
   it('says what it replaces when the relays set up here differ (a code with one of two)', async () => {

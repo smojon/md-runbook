@@ -44,9 +44,14 @@ export function hostsLink(hosts: readonly Host[], withKeys: boolean, relay?: str
   return `mdrunbook://hosts/import?h=${packText(JSON.stringify(JSON.parse(hostsJson(hosts, withKeys, relay))))}`;
 }
 
-/** A shared list's hosts, each checked as the form checks a typed host; the reason when one isn't. */
+/**
+ * A shared list's hosts, each checked as the form checks a typed host; the reason when one isn't.
+ * Two hosts of one name (whatever the case) are refused: the app keeps hosts by name, so the
+ * second could stand in for the first (its key, its route) where it is shown or trusted.
+ */
 export function readHostList(list: readonly unknown[]): { hosts: SharedHost[] } | { error: string } {
   const hosts: SharedHost[] = [];
+  const names = new Set<string>();
   for (const e of list) {
     const x = (typeof e === 'object' && e !== null ? e : {}) as Record<string, unknown>;
     const host: SharedHost = {
@@ -61,6 +66,8 @@ export function readHostList(list: readonly unknown[]): { hosts: SharedHost[] } 
     // Another way to reach it (a newer app's) is not taken as a direct address.
     if (x.via !== undefined && x.via !== 'relay') return { error: t.hostsBadEntry(host.name || '?') };
     if (validateHost(host, t.hostErrors).length > 0) return { error: t.hostsBadEntry(host.name || '?') };
+    if (names.has(host.name.trim().toLowerCase())) return { error: t.hostsTwice(host.name.trim()) };
+    names.add(host.name.trim().toLowerCase());
     hosts.push(host);
   }
   return { hosts };
@@ -110,12 +117,12 @@ export function groupJoins(existing: readonly Host[], hosts: readonly SharedHost
 
 /**
  * Add the hosts the app doesn't have yet (by name); those it has are left alone. Their host keys
- * are trusted only when `trustKeys` (the sender is trusted), or for the hosts named in it (lower
- * case: pairing trusts the keys of hosts behind a relay only): otherwise the first connection asks.
+ * are trusted only when `trustKeys` (the sender is trusted), or for the entries in it (the very
+ * objects of `hosts`: pairing picks hosts one by one): otherwise the first connection asks.
  */
 export function importHosts(
   hosts: readonly SharedHost[],
-  trustKeys: boolean | ReadonlySet<string>,
+  trustKeys: boolean | ReadonlySet<SharedHost>,
 ): { added: string[]; skipped: string[] } {
   const have = new Set(getHosts().map((h) => h.name.toLowerCase()));
   const added: string[] = [];
@@ -127,7 +134,7 @@ export function importHosts(
     }
     const { hostKey, ...input } = s;
     const h = addHost(input);
-    const trusted = typeof trustKeys === 'boolean' ? trustKeys : trustKeys.has(s.name.toLowerCase());
+    const trusted = typeof trustKeys === 'boolean' ? trustKeys : trustKeys.has(s);
     if (trusted && hostKey) pinHostKey(h.id, hostKey);
     have.add(s.name.toLowerCase());
     added.push(s.name);

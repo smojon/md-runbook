@@ -93,7 +93,7 @@ function usable(url: unknown, token: unknown): { url: string; token: string } | 
     : undefined;
 }
 
-export type PairingProblem = 'not-pairing' | 'newer' | 'damaged';
+export type PairingProblem = 'not-pairing' | 'newer' | 'damaged' | 'phone-cleartext';
 
 /**
  * Read a pairing code or link. Its relay address and token are checked as the settings check them
@@ -113,6 +113,9 @@ export function decodePairing(text: string): { pairing: Pairing } | { problem: P
   }
   if (typeof data !== 'object' || data === null || data.format !== FORMAT) return { problem: 'damaged' };
   const { relay, token, relays, hosts, signers } = data;
+  // A test relay on the other computer (ws://localhost): a phone can't use it, and says why.
+  const urls = [relay, ...(Array.isArray(relays) ? relays.map((r) => (r as { url?: unknown } | null)?.url) : [])];
+  if (urls.some((u) => typeof u === 'string' && relayUrlProblem(u) === 'phone-cleartext')) return { problem: 'phone-cleartext' };
   const first = usable(relay, token);
   if (!first) return { problem: 'damaged' };
   const pairing: Pairing = { relay: first.url, token: first.token };

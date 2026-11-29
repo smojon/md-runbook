@@ -420,6 +420,7 @@ const en = {
   hostsImported: (added: number, skipped: number) => `${added} added${skipped ? `, ${skipped} skipped (you had them)` : ''}.`,
   hostsDamaged: 'The hosts in this link are damaged (a QR code read wrong, or a link cut short).',
   hostsNotList: 'Not a hosts list (a hosts.json from md-runbook, or a hosts link).',
+  hostsTwice: (name: string) => `The list has two hosts named ${name}: nothing was imported.`,
   hostsBadEntry: (name: string) => `The host ${name} in this list is incomplete or wrong: nothing was imported.`,
   backToHosts: 'Back to Hosts & settings',
   save: 'Save',
@@ -1587,6 +1588,12 @@ const en = {
       : 'Off for a link: compare each fingerprint with your other device first.',
   ],
   pairTrustOtherKeys: 'Trust the other hosts’ keys',
+  /** Why a relay host's key isn't ticked by default: it needs your own tick. */
+  pairKeyNotTicked: {
+    joins: (group: string) => `Not ticked: it joins your group ${group}.`,
+    relays: 'Not ticked: the relays change.',
+    link: 'Not ticked: from a link.',
+  },
   pairSigners: (n: number) =>
     (n === 1 ? 'Also the signers your other device trusts for 1 library' : `Also the signers your other device trusts for ${n} libraries`) +
     ': only to compare, never trusted by themselves.',
@@ -1600,6 +1607,7 @@ const en = {
     'not-pairing': 'That is not a pairing code.',
     newer: 'This pairing code is from a newer md-runbook: update this web app.',
     damaged: 'This pairing code is damaged or incomplete.',
+    'phone-cleartext': 'This code’s relay is ws:// (a test relay on that computer): a phone needs a wss:// relay.',
   },
   pairKeyTitle: 'This device’s key',
   pairKeyLabel: 'Add this key to the server’s authorized_keys',

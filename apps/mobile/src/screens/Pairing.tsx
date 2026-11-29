@@ -18,7 +18,7 @@ import * as Clipboard from 'expo-clipboard';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { groupJoins, importHosts, sharedHosts } from '../hosts/share';
+import { SharedHost, groupJoins, importHosts, sharedHosts } from '../hosts/share';
 import { useHosts } from '../hosts/store';
 import { t } from '../i18n';
 import { decodePairing, encodePairing, pairingLink } from '../pairing/payload';
@@ -305,8 +305,8 @@ export function PairScreen() {
   }, [fragment]);
   const read = useMemo(() => (pending ? decodePairing(pending.payload) : undefined), [pending]);
   const pairing = read && 'pairing' in read ? read.pairing : undefined;
-  /** The relays set up here (their addresses), to say what the pairing replaces. */
-  const [current, setCurrent] = useState<string[]>([]);
+  /** The relays set up here (their addresses), to say what the pairing replaces; null while read. */
+  const [current, setCurrent] = useState<string[] | null>(null);
   useEffect(() => {
     let live = true;
     void getRelayEndpoints().then((s) => live && setCurrent(s.map((r) => r.url)));
@@ -315,27 +315,38 @@ export function PairScreen() {
     };
   }, []);
   const incoming = pairing ? (pairing.relays ?? [{ url: pairing.relay }]).map((r) => relayKeyOf(r.url)) : [];
-  const replaces = current.length > 0 && current.map(relayKeyOf).join('\n') !== incoming.join('\n');
+  const replaces = current !== null && current.length > 0 && current.map(relayKeyOf).join('\n') !== incoming.join('\n');
   const have = new Set(existing.map((h) => h.name.toLowerCase()));
   const hosts = pairing?.hosts ?? [];
   const fresh = hosts.filter((h) => !have.has(h.name.toLowerCase()));
   const joins = groupJoins(existing, hosts);
   const [addHosts, setAddHosts] = useState(true);
-  // Behind a relay, a first connection can't check the key: from a code your other device shows,
-  // its keys are trusted by default. Never from a link (anyone can send one), never for the
-  // other hosts: those stay opt-in, as in Import hosts.
+  // Behind a relay, a first connection can't check the key: a new host's key from a code your
+  // other device shows is ticked by default, each host on its own. Not from a link (anyone can
+  // send one), not for a host that joins one of your groups, not when the relays change: those
+  // need your tick. The other hosts' keys stay opt-in, as in Import hosts. Entries, not names:
+  // each is the very object importHosts adds.
   const fromCode = pending?.source === 'code';
-  const relayKeyed = fresh.filter((h) => h.via === 'relay' && h.hostKey);
-  const otherKeyed = fresh.filter((h) => h.via !== 'relay' && h.hostKey);
-  const [trustRelayKeys, setTrustRelayKeys] = useState(fromCode && relayKeyed.length > 0);
+  const isFresh = (h: SharedHost): boolean => !have.has(h.name.toLowerCase());
+  const relayKeyed = hosts.flatMap((h, i) => (isFresh(h) && h.via === 'relay' && h.hostKey ? [i] : []));
+  const otherKeyed = hosts.filter((h) => isFresh(h) && h.via !== 'relay' && h.hostKey);
+  /** Why entry i's key is not ticked by default (undefined: it is; null: still reading). */
+  const notTicked = (i: number): string | undefined | null => {
+    const h = hosts[i]!;
+    if (!fromCode) return t.pairKeyNotTicked.link;
+    if (joins.has(h.name)) return t.pairKeyNotTicked.joins(joins.get(h.name)!);
+    if (current === null) return null;
+    return replaces ? t.pairKeyNotTicked.relays : undefined;
+  };
+  /** The user's own ticks, by entry; the rest follow the default. */
+  const [ticked, setTicked] = useState<Record<number, boolean>>({});
+  const trustsKey = (i: number): boolean => ticked[i] ?? notTicked(i) === undefined;
   const [trustKeys, setTrustKeys] = useState(false);
-  /** Each host key's SHA256 fingerprint, to compare with the other device. */
-  const [prints, setPrints] = useState<Record<string, string>>({});
+  /** Each entry's host key fingerprint (SHA256), to compare with the other device. */
+  const [prints, setPrints] = useState<string[]>([]);
   useEffect(() => {
     let live = true;
-    void Promise.all(hosts.map(async (h) => [h.name, h.hostKey ? await fingerprint(h.hostKey) : ''] as const)).then(
-      (all) => live && setPrints(Object.fromEntries(all.filter(([, fp]) => fp !== ''))),
-    );
+    void Promise.all(hosts.map(async (h) => (h.hostKey ? await fingerprint(h.hostKey) : ''))).then((all) => live && setPrints(all));
     return () => {
       live = false;
     };
@@ -348,7 +359,7 @@ export function PairScreen() {
     await setRelayList(pairing.relays ?? [{ url: pairing.relay, token: pairing.token }]);
     // Kept to compare with, never trusted (pairing/signerHints.ts).
     if (pairing.signers && pairing.signers.length > 0) rememberSignerHints(pairing.signers);
-    const trusted = new Set([...(trustRelayKeys ? relayKeyed : []), ...(trustKeys ? otherKeyed : [])].map((h) => h.name.toLowerCase()));
+    const trusted = new Set<SharedHost>([...relayKeyed.filter(trustsKey).map((i) => hosts[i]!), ...(trustKeys ? otherKeyed : [])]);
     const imported = addHosts && hosts.length > 0 ? importHosts(hosts, trusted) : { added: [], skipped: [] };
     clearPendingPairing();
     setAnswer({ kind: 'done', added: imported.added.length, skipped: imported.skipped.length });
@@ -372,7 +383,7 @@ export function PairScreen() {
           </Text>
           {replaces ? (
             <Text testID="pair-replaces" style={styles.warning}>
-              {current.length === 1 ? t.pairReplaces(current[0]!) : t.pairReplacesList(current)}
+              {current?.length === 1 ? t.pairReplaces(current[0]!) : t.pairReplacesList(current ?? [])}
             </Text>
           ) : null}
           {pairing.signers && pairing.signers.length > 0 ? (
@@ -383,8 +394,8 @@ export function PairScreen() {
           {hosts.length > 0 ? (
             <>
               <View testID="pair-hosts" style={styles.list}>
-                {hosts.map((h) => (
-                  <View key={h.name}>
+                {hosts.map((h, i) => (
+                  <View key={i}>
                     <Text style={have.has(h.name.toLowerCase()) ? styles.help : styles.item}>
                       {`${h.group ? `${h.group} · ` : ''}${h.name}: ${h.username}@${h.hostname}${h.port === 22 ? '' : `:${h.port}`}`}
                       {h.via === 'relay' ? ` · ${t.hostViaRelayMeta(h.relayName ?? '')}` : ''}
@@ -395,9 +406,9 @@ export function PairScreen() {
                         </Text>
                       ) : null}
                     </Text>
-                    {prints[h.name] ? (
+                    {prints[i] ? (
                       <Text testID={`pair-fp-${h.name}`} style={styles.fp} selectable>
-                        {prints[h.name]}
+                        {prints[i]}
                       </Text>
                     ) : null}
                   </View>
@@ -424,17 +435,31 @@ export function PairScreen() {
                 </View>
               ) : null}
               {addHosts && relayKeyed.length > 0 ? (
-                <View style={styles.switchRow}>
-                  <View style={styles.grow}>
-                    <Text style={styles.label}>{t.pairTrustRelayKeys}</Text>
-                    <Points items={t.pairTrustRelayKeysPoints(fromCode)} textStyle={styles.help} />
-                  </View>
-                  <Toggle
-                    testID="pair-trust-relay-keys"
-                    accessibilityLabel={t.pairTrustRelayKeys}
-                    value={trustRelayKeys}
-                    onValueChange={setTrustRelayKeys}
-                  />
+                <View testID="pair-trust-relay-keys">
+                  <Text style={styles.label}>{t.pairTrustRelayKeys}</Text>
+                  <Points items={t.pairTrustRelayKeysPoints(fromCode)} textStyle={styles.help} />
+                  {relayKeyed.map((i) => {
+                    const h = hosts[i]!;
+                    const why = notTicked(i);
+                    return (
+                      <View key={i} style={styles.switchRow}>
+                        <View style={styles.grow}>
+                          <Text style={styles.item}>{h.name}</Text>
+                          {why ? (
+                            <Text testID={`pair-not-ticked-${h.name}`} style={styles.warning}>
+                              {why}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Toggle
+                          testID={`pair-trust-key-${h.name}`}
+                          accessibilityLabel={`${t.pairTrustRelayKeys}: ${h.name}`}
+                          value={trustsKey(i)}
+                          onValueChange={(on) => setTicked({ ...ticked, [i]: on })}
+                        />
+                      </View>
+                    );
+                  })}
                 </View>
               ) : null}
               {addHosts && otherKeyed.length > 0 ? (
