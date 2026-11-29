@@ -11,10 +11,12 @@ What's new:
 
 - **On `SIGHUP`** the relay reads `RELAY_TOKEN_FILE`, `RELAY_CONNECTORS_FILE` and
   `RELAY_CLIENTS_FILE` again.
-  - The same rules apply as at start. On any error it keeps all its old tokens and logs
-    `reload-failed`.
+  - To revoke a token, remove its line and send the signal. A file may end up empty.
+  - The same rules apply as at start. On any other error the old tokens stay valid, and
+    `reload-failed` says so.
   - A valid set replaces the old one at once. Unchanged tokens keep their connections.
-  - Sessions and connectors their token no longer allows close with 1008. A waiting client gets 401.
+  - Sessions and connectors their token no longer allows close with 1008.
+  - A waiting client gets 401, or 403 when its token stays but loses the name.
   - The log line `reload` gives counts, never a token.
   - Limits, targets and environment variables stay as at start.
   - `docker kill -s HUP`, `kill -HUP`. In Kubernetes, something must still send the signal.

@@ -176,9 +176,9 @@ Make a connector token with `printf 'mdrbc-%s\n' "$(openssl rand -hex 32)"`.
 - `RELAY_MAX_PER_NAME` caps the client sessions of one name.
 - `RELAY_MAX_PER_TOKEN` caps the client sessions of one token, from every address. Waiting ones
   count too.
+- `RELAY_MAX_CONNECTORS_PER_NAME` caps the connectors of one name: 2 by default, for a rollout.
 - Connector tokens need no cap of their own: `RELAY_MAX_CONNECTORS_PER_NAME` bounds their control
   sockets. Their data sockets belong to client sessions.
-- `RELAY_MAX_CONNECTORS_PER_NAME` caps the connectors of one name: 2 by default, for a rollout.
 - New sessions go to the oldest connector of a name. A second one logs `connector-duplicate`.
 - A connector that leaves a session unanswered for 3 s is pinged, and dropped without a pong.
   Its waiting sessions go to the next connector of the name. One that answers keeps them.
@@ -191,6 +191,7 @@ A client waits at most 10 s for the connector. It gets an HTTP answer before any
 | Status | Meaning |
 |---|---|
 | 401 | A [reload](#reload-tokens) removed the client's token while it waited. |
+| 403 | A reload kept the client's token, but it no longer reaches that name. |
 | 503 | No connector for that name, or it refused the session (busy, no sshd), or it went away. The `x-md-runbook-reason` header says which in one word. |
 | 504 | The connector didn't answer within 10 s. |
 
@@ -249,25 +250,32 @@ On `SIGHUP` the relay reads its token files again, without a restart:
   stay as at start.
 - Environment variables can't change in a running process: `RELAY_TOKEN`, `RELAY_TOKENS` and
   `RELAY_V1_NAMES` stay too.
-- The same rules apply as at start. On any error the relay keeps all its old tokens.
-  It logs `reload-failed` with the reason.
+- To revoke a token, remove its line and send the signal.
+  - A file may end up empty: its last token is then revoked too.
+  - Nothing of that kind gets in until tokens are added. `reload` then carries a `warning`.
+  - A deleted file is refused, as at start: keep the file, empty.
+- The same rules apply as at start. On any other error the old tokens stay valid.
+  The relay logs `reload-failed` with the reason.
 - A valid set replaces the old one at once. What it no longer allows closes, with code 1008:
   - sessions of a removed token, or of one that no longer reaches that name;
   - connectors whose token went, or no longer fits their name or address;
-  - a client waiting for its connector gets 401.
+  - a client waiting for its connector gets 401 (token removed) or 403 (name removed).
 - Unchanged tokens keep their connections.
 - The log line `reload` gives counts: `tokens`, `added`, `removed`, `changed` and `closed`.
+  - `closed`: the sessions, connectors and waiting clients the reload ended itself.
+  - A waiting client whose connector went is not counted: it gets 503, `connector-gone`.
 - A reload can't turn pairing mode on or off: restart for that.
 
-Send the signal:
+Write the file in place first, then send the signal:
 
 ```sh
-docker kill -s HUP relay                 # or: docker compose kill -s HUP relay
+cat new.txt > relay-clients.txt && docker compose kill -s HUP relay
 kill -HUP "$(pgrep -f dist/src/main.js)" # without Docker
 ```
 
-- Docker Compose mounts each secret file as one file. Write it in place (`cat new.txt > relay-clients.txt`).
-  An editor that saves a new file leaves the container with the old one.
+- A signal during the write may read a half-written file.
+- Docker Compose mounts each secret file as one file. An editor that saves a new file leaves the
+  container with the old one.
 - Kubernetes updates a mounted Secret's files after a while, but doesn't tell the relay.
   - Something must still send the signal to each pod, for example `kubectl exec POD -- kill -HUP 1`.
   - A Secret mounted with `subPath` is never updated.
@@ -328,7 +336,8 @@ Each log line is JSON:
 - `open` and `close` events, with the client address, the target, the bytes each way and the
   duration;
 - `refused` events, with the reason;
-- `reload` and `reload-failed` events, after a [reload](#reload-tokens).
+- `reload` and `reload-failed` events, after a [reload](#reload-tokens). `reload-error`: a close
+  that failed during one.
 
 Events after the token check also name the token: `token-` and the first 8 hex digits of its
 SHA-256. Find a token's name with `printf %s "$TOKEN" | sha256sum | cut -c1-8`. The token

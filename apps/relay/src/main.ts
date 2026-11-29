@@ -10,8 +10,13 @@ let relay: Relay | undefined;
 // Re-reads the token files; env values are as at start. Windows has no SIGHUP to send: the listener
 // is harmless there (Node emits SIGHUP there only when the console window closes).
 process.on('SIGHUP', () => {
-  const next = relay?.reload(() => loadConfig());
-  if (next) warn(next);
+  // A throw here would end the relay: logged instead (review).
+  try {
+    const next = relay?.reload(() => loadConfig(process.env, { reload: true }));
+    if (next) warn(next);
+  } catch (e) {
+    console.log(JSON.stringify({ t: new Date().toISOString(), event: 'reload-error', why: e instanceof Error ? e.message : String(e) }));
+  }
 });
 
 const version = (JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8')) as { version: string }).version;

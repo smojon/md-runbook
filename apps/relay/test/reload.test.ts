@@ -290,18 +290,20 @@ describe('relay token reload', () => {
         // A good change and a broken line: none of it is taken.
         ['a line it cannot read', () => file('clients', `${CLIENT_B} *\n${CLIENT}\n`)],
         ['a token in two files', () => file('clients', `${V1} prod\n`)],
-        ['a broken rule', () => file('connectors', `# none\n`)],
+        ['a broken rule', () => file('tokens', `too-short\n`)],
+        ['a token in two places', () => file('connectors', `prod ${CONN}\nedge ${CONN}\n`)],
         ['a missing file', () => rmSync(env.RELAY_TOKEN_FILE)],
       ];
       for (const [what, breakIt] of bad) {
         breakIt();
         assert.equal(
-          relay.reload(() => loadConfig(env)),
+          relay.reload(() => loadConfig(env, { reload: true })),
           undefined,
           what,
         );
         const failed = lastOf(logs, 'reload-failed')!;
         assert.equal(failed.tokens, 4, what);
+        assert.equal(failed.kept, 'the old tokens stay valid', what);
         assert.ok(typeof failed.why === 'string' && failed.why.length > 0, what);
         for (const s of SECRETS) assert.ok(!String(failed.why).includes(s), `${what}: a token in the log`);
         // Put back what this case broke.
@@ -316,7 +318,7 @@ describe('relay token reload', () => {
       assert.equal(prod.code(), undefined);
       // Fixed, it loads.
       file('clients', `${CLIENT} prod\n${CLIENT_B} *\n`);
-      assert.ok(relay.reload(() => loadConfig(env)));
+      assert.ok(relay.reload(() => loadConfig(env, { reload: true })));
       assert.deepEqual(lastOf(logs, 'reload'), { event: 'reload', tokens: 5, added: 1, removed: 0, changed: 1, closed: 0 });
       await echoes((await openClient(url, 'prod', CLIENT_B)).ws, 'new');
     } finally {
@@ -375,6 +377,141 @@ describe('relay token reload', () => {
     assert.equal(relay.reload(() => baseConfig()), undefined);
     assert.match(String(lastOf(logs, 'reload-failed')?.why), /stopping/);
   });
+
+  it('a held client whose token stays but loses the name gets 403', async () => {
+    const logs: LogEvent[] = [];
+    const { relay, url } = await startRelay(baseConfig(), logs);
+    try {
+      const prod = await connector(url, 'prod', CONN, 'manual');
+      const held = client(url, 'prod', CLIENT);
+      await until(() => prod.ids.length === 1);
+      relay.reload(() => baseConfig({ clients: [{ token: CLIENT, names: ['edge'] }] }));
+      assert.equal(await held, 403);
+      assert.equal(lastOf(logs, 'refused')?.why, 'name prod revoked');
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('a token that changes kind closes what it opened as the old kind', async () => {
+    const { relay, url } = await startRelay(baseConfig());
+    try {
+      // Connector to client: the control socket closes.
+      const prod = await connector(url, 'prod', CONN);
+      const a = await openClient(url, 'prod', CLIENT);
+      relay.reload(() => baseConfig({ connectors: [CONNECTORS[1]!], clients: [...CLIENTS, { token: CONN, names: ['prod'] }] }));
+      await until(() => prod.code() !== undefined && a.code() !== undefined);
+      assert.equal(prod.code(), 1008);
+      assert.equal(a.code(), 1008, 'its data socket too');
+      // Client to connector: the client session closes, the token now registers.
+      const edge = await connector(url, 'edge', CONN_EDGE);
+      const b = await openClient(url, 'edge', CLIENT);
+      await echoes(b.ws, 'x');
+      relay.reload(() => baseConfig({ connectors: [...CONNECTORS, { name: 'prod', token: CLIENT, sources: [] }], clients: [] }));
+      await until(() => b.code() !== undefined);
+      assert.equal(b.code(), 1008);
+      assert.equal(edge.code(), undefined);
+      assert.equal(await client(url, 'edge', CLIENT), 401);
+      (await connector(url, 'prod', CLIENT)).ws.close();
+    } finally {
+      await relay.close();
+    }
+  });
+});
+
+describe('reload: an emptied file revokes its last token', () => {
+  let dir: string;
+  let echo: Server;
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'relay-empty-'));
+    echo = await echoServer();
+  });
+  after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    echo.close();
+  });
+  const file = (name: string, text: string): string => {
+    const p = join(dir, name);
+    writeFileSync(p, text);
+    return p;
+  };
+  const start = async (env: NodeJS.ProcessEnv, logs: LogEvent[]): Promise<{ relay: Relay; url: string }> =>
+    startRelay({ ...loadConfig(env), port: 0, trustProxy: true }, logs);
+  const reload = (relay: Relay, env: NodeJS.ProcessEnv): RelayConfig | undefined => relay.reload(() => loadConfig(env, { reload: true }));
+
+  it('the last connector line', async () => {
+    const env = { RELAY_CONNECTORS_FILE: file('c1', `prod ${CONN}\n`), RELAY_CLIENTS_FILE: file('k1', `${CLIENT} prod\n`) };
+    const logs: LogEvent[] = [];
+    const { relay, url } = await start(env, logs);
+    try {
+      const prod = await connector(url, 'prod', CONN);
+      const a = await openClient(url, 'prod', CLIENT);
+      file('c1', `# none left\n`);
+      // At start this is refused (fails closed); a reload takes it.
+      assert.throws(() => loadConfig(env), /names no connector/);
+      assert.ok(reload(relay, env));
+      await until(() => prod.code() !== undefined && a.code() !== undefined);
+      assert.deepEqual([prod.code(), a.code()], [1008, 1008]);
+      const r = lastOf(logs, 'reload')!;
+      assert.equal(r.closed, 2);
+      assert.match(String(r.warning), /no connector tokens left/);
+      assert.equal(await dial(url, '/v1/connector?name=prod', [CONNECTOR_SUBPROTOCOL, `token.${CONN}`]), 401);
+      assert.equal(await client(url, 'prod', CLIENT), 503, 'still pairing mode: no connector');
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('the last client line', async () => {
+    const env = { RELAY_CONNECTORS_FILE: file('c2', `prod ${CONN}\n`), RELAY_CLIENTS_FILE: file('k2', `${CLIENT} prod\n`) };
+    const logs: LogEvent[] = [];
+    const { relay, url } = await start(env, logs);
+    try {
+      const prod = await connector(url, 'prod', CONN);
+      const a = await openClient(url, 'prod', CLIENT);
+      file('k2', '');
+      assert.throws(() => loadConfig(env), /never runs without a token|needs a client/);
+      assert.ok(reload(relay, env));
+      await until(() => a.code() !== undefined);
+      assert.equal(a.code(), 1008);
+      assert.equal(prod.code(), undefined, 'the connector stays');
+      assert.match(String(lastOf(logs, 'reload')!.warning), /no client tokens left/);
+      assert.equal(await client(url, 'prod', CLIENT), 401);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it("the last token of RELAY_TOKEN_FILE, without pairing mode", async () => {
+    const target = `127.0.0.1:${portOf(echo)}`;
+    const env = { RELAY_TOKEN_FILE: file('t3', `${V1}\n`), RELAY_TARGETS: target };
+    const logs: LogEvent[] = [];
+    const { relay, url } = await start(env, logs);
+    try {
+      const a = await openClient(url, undefined, V1, '198.51.100.1', target);
+      await echoes(a.ws, 'x');
+      file('t3', '\n');
+      assert.throws(() => loadConfig(env), /never runs without a token/);
+      assert.ok(reload(relay, env));
+      await until(() => a.code() !== undefined);
+      assert.equal(a.code(), 1008);
+      const r = lastOf(logs, 'reload')!;
+      assert.equal(r.tokens, 0);
+      assert.match(String(r.warning), /no client tokens left/);
+      assert.doesNotMatch(String(r.warning), /connector/);
+      assert.equal(await dial(url, `/v1/ssh?target=${target}`, [SUBPROTOCOL, `token.${V1}`], '198.51.100.2'), 401);
+      // A token added back works again.
+      file('t3', `${V1_B}\n`);
+      assert.ok(reload(relay, env));
+      await echoes((await openClient(url, undefined, V1_B, '198.51.100.3', target)).ws, 'back');
+      // Deleting the file is not emptying it: refused, the token stays.
+      rmSync(env.RELAY_TOKEN_FILE);
+      assert.equal(reload(relay, env), undefined);
+      await echoes((await openClient(url, undefined, V1_B, '198.51.100.4', target)).ws, 'kept');
+    } finally {
+      await relay.close();
+    }
+  });
 });
 
 describe('per-token cap', () => {
@@ -418,8 +555,25 @@ describe('per-token cap', () => {
       const h2 = client(url, 'prod', V1, '198.51.100.6');
       await until(() => manual.ids.length === 2);
       assert.equal(await client(url, 'prod', V1, '198.51.100.7'), 429);
-      void h1;
-      void h2;
+      // The connector refuses both: their places are free again.
+      for (const id of manual.ids) manual.ws.send(JSON.stringify({ t: 'refuse', id, why: 'busy' }));
+      assert.deepEqual([await h1, await h2], [503, 503]);
+      void client(url, 'prod', V1, '198.51.100.8');
+      void client(url, 'prod', V1, '198.51.100.9');
+      await until(() => manual.ids.length === 4);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('a /v1/ssh session whose target fails frees its place', async () => {
+    const { relay, url } = await startRelay(baseConfig({ maxPerToken: 1, targets: [target, '127.0.0.1:1'], connectors: [], clients: [], v1Names: [] }));
+    try {
+      const dead = await openClient(url, undefined, V1, '198.51.100.1', '127.0.0.1:1');
+      // Windows retries a refused connection for about 2 s.
+      await until(() => dead.code() !== undefined, 10_000);
+      await until(() => relay.open() === 0);
+      await echoes((await openClient(url, undefined, V1, '198.51.100.2', target)).ws, 'next');
     } finally {
       await relay.close();
     }
@@ -460,9 +614,16 @@ describe('SIGHUP', { skip: process.platform === 'win32' && 'no SIGHUP on Windows
       writeFileSync(p, text);
       return p;
     };
+    // A free port, to reach the relay (its log names the port asked for).
+    const probe = await new Promise<Server>((r) => {
+      const s = createServer();
+      s.listen(0, '127.0.0.1', () => r(s));
+    });
+    const port = portOf(probe);
+    await new Promise((r) => probe.close(r));
     const env = {
       ...process.env,
-      RELAY_PORT: '0',
+      RELAY_PORT: String(port),
       RELAY_CONNECTORS_FILE: file('connectors', `prod ${CONN} 192.0.2.0/24\n`),
       RELAY_CLIENTS_FILE: file('clients', `${CLIENT} prod\n`),
     };
@@ -488,11 +649,26 @@ describe('SIGHUP', { skip: process.platform === 'win32' && 'no SIGHUP on Windows
       );
       // The warning about a line without ranges, at reload too.
       assert.ok(events().some((e) => e.event === 'warning' && e.name === 'edge'));
+      // The new token works.
+      const edge = await connector(`ws://127.0.0.1:${port}`, 'edge', CONN_EDGE);
       file('clients', `${CLIENT}\n`);
       child.kill('SIGHUP');
       await until(() => events().some((e) => e.event === 'reload-failed'), 10_000);
-      assert.match(String(events().find((e) => e.event === 'reload-failed')!.why), /RELAY_CLIENTS_FILE line 1/);
+      const failed = events().find((e) => e.event === 'reload-failed')!;
+      assert.match(String(failed.why), /RELAY_CLIENTS_FILE line 1/);
+      assert.equal(failed.kept, 'the old tokens stay valid');
       assert.equal(child.exitCode, null, 'still running');
+      assert.equal(edge.code(), undefined);
+      // Its line removed: the connector really closes.
+      file('clients', `${CLIENT} prod\n`);
+      file('connectors', `prod ${CONN} 192.0.2.0/24\n`);
+      child.kill('SIGHUP');
+      await until(() => edge.code() !== undefined, 10_000);
+      assert.equal(edge.code(), 1008);
+      const last = events()
+        .filter((e) => e.event === 'reload')
+        .at(-1)!;
+      assert.deepEqual([last.removed, last.closed], [2, 1]);
     } finally {
       child.kill();
       rmSync(dir, { recursive: true, force: true });

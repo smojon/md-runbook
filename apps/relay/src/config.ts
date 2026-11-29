@@ -54,7 +54,11 @@ export interface RelayConfig {
   maxSessionMs: number;
   /** Client addresses whose failed token checks are remembered; the oldest go first. */
   maxFailureClients?: number;
-  /** Pairing mode (docs/design/relay-pairing.md): on when there is a connector. */
+  /**
+   * Pairing mode (docs/design/relay-pairing.md): on with RELAY_CONNECTORS_FILE. Undefined: on when
+   * there is a connector. A reload may empty the file and keep the mode.
+   */
+  pairing?: boolean;
   connectors?: readonly ConnectorEntry[];
   clients?: readonly ClientEntry[];
   /** The names v1 tokens reach in pairing mode (RELAY_V1_NAMES); `['*']`: all; none by default. */
@@ -192,23 +196,32 @@ function readClients(path: string): ClientEntry[] {
   });
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
+/**
+ * The settings from `env`. `reload`: a reload of the token files (SIGHUP), where a file may hold
+ * no token: removing the last line must revoke it, never be refused. Every other rule stays, and
+ * the start still refuses a relay without a token.
+ */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env, opts: { reload?: boolean } = {}): RelayConfig {
+  const start = opts.reload !== true;
   const tokens = [...list(env.RELAY_TOKENS), ...(env.RELAY_TOKEN ? [env.RELAY_TOKEN] : [])];
   if (env.RELAY_TOKEN_FILE) tokens.push(...list(readFileSync(env.RELAY_TOKEN_FILE, 'utf8').replace(/\s+/g, ',')));
   const connectors = env.RELAY_CONNECTORS_FILE ? readConnectors(env.RELAY_CONNECTORS_FILE) : [];
   const clients = env.RELAY_CLIENTS_FILE ? readClients(env.RELAY_CLIENTS_FILE) : [];
-  if (env.RELAY_CONNECTORS_FILE && connectors.length === 0) throw new Error('RELAY_CONNECTORS_FILE names no connector');
-  if (env.RELAY_CLIENTS_FILE && connectors.length === 0) throw new Error('RELAY_CLIENTS_FILE needs RELAY_CONNECTORS_FILE: client tokens open /v1/connect only');
+  // Pairing mode is the variable's, not the file's: at start an empty file is refused just below,
+  // so the two agree there; a reload keeps the mode with an empty file.
+  const pairing = Boolean(env.RELAY_CONNECTORS_FILE);
+  if (start && pairing && connectors.length === 0) throw new Error('RELAY_CONNECTORS_FILE names no connector');
+  if (env.RELAY_CLIENTS_FILE && !pairing) throw new Error('RELAY_CLIENTS_FILE needs RELAY_CONNECTORS_FILE: client tokens open /v1/connect only');
   const v1Names = list(env.RELAY_V1_NAMES);
   if (v1Names.length > 0) {
-    if (connectors.length === 0) throw new Error('RELAY_V1_NAMES needs RELAY_CONNECTORS_FILE: it names the pairing names v1 tokens may reach');
+    if (!pairing) throw new Error('RELAY_V1_NAMES needs RELAY_CONNECTORS_FILE: it names the pairing names v1 tokens may reach');
     if (!(v1Names.length === 1 && v1Names[0] === '*')) {
       const bad = v1Names.find((x) => !NAME.test(x));
       if (bad !== undefined) throw new Error(`RELAY_V1_NAMES: ${shown(bad, 1)} is not a name, nor *`);
     }
   }
 
-  if (tokens.length === 0 && clients.length === 0)
+  if (start && tokens.length === 0 && clients.length === 0)
     throw new Error('Set RELAY_TOKEN (or RELAY_TOKENS / RELAY_TOKEN_FILE, or RELAY_CLIENTS_FILE): the relay never runs without a token');
   for (const t of tokens) {
     const problem = tokenProblem(t);
@@ -228,17 +241,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
   connectors.forEach((c, i) => place(c.token, `RELAY_CONNECTORS_FILE (entry ${i + 1})`));
 
   const targets = list(env.RELAY_TARGETS);
-  if (targets.length === 0 && connectors.length === 0)
+  if (targets.length === 0 && !pairing)
     throw new Error('Set RELAY_TARGETS to the host:port pairs the relay may reach (e.g. web1.example.net:22), or RELAY_CONNECTORS_FILE for pairing mode');
   const bad = targets.find((t) => !isTargetSpec(t));
   if (bad !== undefined) throw new Error(`RELAY_TARGETS: ${JSON.stringify(bad)} is not host:port`);
-  if (targets.length > 0 && tokens.length === 0) throw new Error('RELAY_TARGETS needs RELAY_TOKEN (or RELAY_TOKENS / RELAY_TOKEN_FILE): client tokens open /v1/connect only');
-  if (v1Names.length > 0 && tokens.length === 0) throw new Error('RELAY_V1_NAMES needs RELAY_TOKEN (or RELAY_TOKENS / RELAY_TOKEN_FILE): it is about v1 tokens');
-  if (connectors.length > 0 && clients.length === 0 && (tokens.length === 0 || v1Names.length === 0))
+  // Rules about a token being there: at start only (a reload that empties a file revokes).
+  if (start && targets.length > 0 && tokens.length === 0)
+    throw new Error('RELAY_TARGETS needs RELAY_TOKEN (or RELAY_TOKENS / RELAY_TOKEN_FILE): client tokens open /v1/connect only');
+  if (start && v1Names.length > 0 && tokens.length === 0) throw new Error('RELAY_V1_NAMES needs RELAY_TOKEN (or RELAY_TOKENS / RELAY_TOKEN_FILE): it is about v1 tokens');
+  if (start && pairing && clients.length === 0 && (tokens.length === 0 || v1Names.length === 0))
     throw new Error('Pairing mode needs a client: RELAY_CLIENTS_FILE, or RELAY_V1_NAMES for the v1 tokens (they reach no name without it)');
 
   const maxConnections = num(env, 'RELAY_MAX_CONNECTIONS', 50);
   return {
+    pairing,
     host: env.RELAY_HOST ?? '127.0.0.1',
     // 0: a port the system picks.
     port: num(env, 'RELAY_PORT', 8022, 0, 65535),

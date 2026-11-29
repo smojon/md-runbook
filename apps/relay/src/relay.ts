@@ -311,7 +311,7 @@ function refuseSocket(socket: Duplex, status: number, headers: Record<string, st
 }
 
 export function createRelay(config: RelayConfig, version: string, log: (e: LogEvent) => void = defaultLog): Relay {
-  const pairing = (config.connectors ?? []).length > 0;
+  const pairing = config.pairing ?? (config.connectors ?? []).length > 0;
   const maxPerName = config.maxPerName ?? 32;
   const maxConnectorsPerName = config.maxConnectorsPerName ?? 2;
   const acceptTimeoutMs = config.acceptTimeoutMs ?? ACCEPT_TIMEOUT_MS;
@@ -875,11 +875,12 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       next = load();
       // The endpoints are set at start. loadConfig can't flip this (the file variables stay), a
       // config built elsewhere could.
-      if ((next.connectors ?? []).length > 0 !== pairing) throw new Error('a reload cannot turn pairing mode on or off: restart the relay');
+      if ((next.pairing ?? (next.connectors ?? []).length > 0) !== pairing) throw new Error('a reload cannot turn pairing mode on or off: restart the relay');
       fresh = tokenEntries(next);
     } catch (e) {
       // loadConfig's messages never hold a token (config.ts, shown).
-      log({ event: 'reload-failed', why: e instanceof Error ? e.message : String(e), tokens: new Set(entries.map((x) => x.key)).size });
+      const why = e instanceof Error ? e.message : String(e);
+      log({ event: 'reload-failed', why, kept: 'the old tokens stay valid', tokens: new Set(entries.map((x) => x.key)).size });
       return undefined;
     }
     // An unchanged token keeps its entry; a changed one gets a new entry, under the same key.
@@ -904,13 +905,24 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       return n !== undefined && n.kind === 'connector' && n.connector === name && sourceOk(n, address) ? n : undefined;
     };
     let closed = 0;
+    // Each close on its own: one that throws must not leave the rest open (review).
+    const close = (token: string, end: () => void): void => {
+      try {
+        end();
+        closed++;
+      } catch (e) {
+        log({ event: 'reload-error', token, why: e instanceof Error ? e.message : String(e) });
+      }
+    };
     // Held clients first: they must not be handed to another connector below.
     for (const p of [...pending.values()]) {
       const n = asClient(p.entry, p.name);
       if (n) p.entry = n;
       else {
-        fail(p, 401, 'token revoked');
-        closed++;
+        // The token is still a client's, but not for this name: 403, as at the handshake.
+        const still = now.get(p.entry.key);
+        const named = still !== undefined && (still.kind === 'v1' || still.kind === 'client');
+        close(p.token, () => (named ? fail(p, 403, `name ${p.name} revoked`) : fail(p, 401, 'token revoked')));
       }
     }
     for (const [session, live] of [...sessions]) {
@@ -919,10 +931,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       if (n && (live.connector === undefined || c)) {
         live.entry = n;
         if (c) live.connector = c;
-      } else {
-        session.stop('revoked');
-        closed++;
-      }
+      } else close(live.entry.name, () => session.stop('revoked'));
     }
     // All marked first: a waiting session goes only to a connector that stays.
     const doomed: Connector[] = [];
@@ -935,9 +944,15 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
           revoking.add(c);
         }
       }
-    for (const c of doomed) c.revoke();
-    closed += doomed.length;
-    log({ event: 'reload', tokens: now.size, added, removed, changed, closed });
+    for (const c of doomed) close(c.entry.name, () => c.revoke());
+    // An emptied file is a revocation, never refused: nothing of that kind gets in until tokens
+    // come back. Said loudly (review).
+    const kinds = new Set([...now.values()].map((e) => e.kind));
+    const none = [
+      ...(kinds.has('v1') || kinds.has('client') ? [] : ['no client tokens left: no client can connect']),
+      ...(pairing && !kinds.has('connector') ? ['no connector tokens left: no connector can register'] : []),
+    ];
+    log({ event: 'reload', tokens: now.size, added, removed, changed, closed, ...(none.length > 0 ? { warning: none.join('; ') } : {}) });
     return next;
   }
 
