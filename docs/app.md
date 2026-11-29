@@ -351,15 +351,24 @@ there:
    - The code hides itself after a minute (**Show again**).
    - **Copy pairing link** copies the same as a link, `https://<web app>/pair#mdrb-pair.v1.…`, to
      open on the phone instead.
+   - The code also hides when the app goes to the background, so the app switcher doesn't show it.
 2. **On the phone**, open the md-runbook app, or the web app at its public address. Then open
-   Hosts & settings → Relays → **Pair with another device**, and scan the code. Or open the
-   pairing link.
+   Hosts & settings → Relays → **Pair with another device**, and scan the code.
+   - A pairing link opens the **web app** in the phone's browser, not the md-runbook app. The
+     relay and its token are then saved in that browser. For the app, scan the code.
 3. The phone asks **Set up the relay from this code?** (or **…from this link?**), and shows the
    relay and the hosts.
    - Hosts with a name it already has are left alone.
-   - The hosts' keys are trusted only if you tick **Trust the host keys in this list**. Imported
-     hosts lists work the same way.
-   - With a host behind a relay, that switch is on by default.
+   - **Trust the keys of the hosts behind a relay** has a switch per host. It says why when it is
+     off. On by default only:
+     - for a code scanned with **Pair with another device**;
+     - for a new host in none of your groups;
+     - when the relays and their tokens stay the same.
+   - A code scanned elsewhere (**Scan a code** on the start screen) or a link: all off.
+   - **Trust the other hosts' keys** (or **Trust the host keys in this list**): one switch, off.
+     Imported hosts lists work the same way.
+   - Each host shows its key's `SHA256:` fingerprint, to compare with the other device.
+   - A host that joins one of your groups is marked, with a warning.
 4. The phone shows **This device's key**, with **Copy** and as a QR code: **Add this key to
    the server's authorized_keys**. The app can't put the key the browser made on a server you log
    in to without a password. So whoever looks after the server adds that line.
@@ -385,7 +394,11 @@ The browser camera needs a secure page (https, or `localhost`). On an `http://` 
 says so: use **Copy pairing link** instead.
 
 A hosts list (Share hosts) may name the relay's address (**With the relay's address**), never its
-token.
+token. Import hosts then offers **Use the relay at …**:
+
+- It adds that relay after yours while there is room. Your relays and their tokens stay.
+- With two relays already, it says that it replaces your second, with its token.
+- The new relay has no token yet: enter it under Relays.
 
 The pairing code is `mdrb-pair.v1.` followed by deflated JSON in base64url (as `rb=` links):
 `{"format":"md-runbook pair v1","relay":"wss://…","token":"…","relays":[…],"hosts":[…],"signers":[…]}`.
@@ -450,9 +463,11 @@ An [ops host that only dials out](features/ops-outbound.md) has no port to reach
   one per relay. A connector's token (`mdrbc-…`) is refused, as is one under 24 characters.
 - **Not set up yet:** a runbook says **This host goes through a relay; none is set up yet** (or
   that no token is saved), with **Set up the relay**.
-- **Pairing** (Relays → **Pair a device**) hands on every relay. With a host behind a relay,
-  **With the hosts and their trusted host keys** is on by default. The other device then trusts
-  those keys by default too: they come from your own device.
+- **Pairing** (Relays → **Pair a device**) hands on every relay, and the hosts with their keys:
+  - **With the hosts and their trusted host keys** is on by default with a host behind a relay.
+  - Scanned with **Pair with another device**, those keys are ticked by default. Keep them only
+    if the code came from your own device.
+  - When they aren't ticked: [Pairing a phone's browser](#pairing-a-phones-browser).
 - **Shared hosts lists** carry the host's name at the relay. An app before 0.38 ignores it and
   would try the host name directly: update the apps first.
 - **In a browser**, a refused connection has no status. The app names the likely causes: the

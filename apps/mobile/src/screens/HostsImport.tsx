@@ -5,11 +5,11 @@
  * web app's list may name (never its token).
  */
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { readHosts, importHosts } from '../hosts/share';
 import { useHosts } from '../hosts/store';
-import { setRelayUrl } from '../ssh/relaySettings';
+import { RelayUrlPlan, addRelayUrl, getRelayList, relayUrlPlan } from '../ssh/relaySettings';
 import { t } from '../i18n';
 import { themedStyles, usePalette } from '../theme';
 import { Points } from '../ui/Points';
@@ -35,8 +35,17 @@ export function HostsImport({ packed }: { packed: string | undefined }) {
   const joining = fresh.some((h) => joins(h) !== undefined);
   const withKeys = fresh.some((h) => h.hostKey);
   const relay = Platform.OS === 'web' && read && 'hosts' in read ? read.relay : undefined;
+  /** What using the list's relay would do to yours: said before you choose. */
+  const [plan, setPlan] = useState<RelayUrlPlan | undefined>();
+  useEffect(() => {
+    let live = true;
+    if (relay) void getRelayList().then((list) => live && setPlan(relayUrlPlan(list, relay)));
+    return () => {
+      live = false;
+    };
+  }, [relay]);
   const go = (): void => {
-    if (relay && useRelay) void setRelayUrl(relay);
+    if (relay && useRelay && plan && plan.kind !== 'have') void addRelayUrl(relay);
     setDone(importHosts(hosts, trustKeys));
   };
 
@@ -96,10 +105,18 @@ export function HostsImport({ packed }: { packed: string | undefined }) {
           <Toggle testID="hosts-trust-keys" accessibilityLabel={t.hostsTrustKeys} value={trustKeys} onValueChange={setTrustKeys} />
         </View>
       ) : null}
-      {relay && !done ? (
+      {relay && !done && plan?.kind === 'have' ? (
+        <Text testID="hosts-relay-have" style={styles.help}>
+          {t.hostsRelayHave(relay)}
+        </Text>
+      ) : null}
+      {relay && !done && plan && plan.kind !== 'have' ? (
         <View style={styles.row}>
           <View style={styles.rowText}>
             <Text style={styles.label}>{t.hostsUseRelay(relay)}</Text>
+            <Text testID="hosts-relay-plan" style={plan.kind === 'replace' ? styles.warn : styles.help}>
+              {plan.kind === 'add' ? t.hostsRelayAdds(plan.place) : t.hostsRelayReplaces(plan.replaced)}
+            </Text>
             <Text style={styles.help}>{t.hostsUseRelayHelp}</Text>
           </View>
           <Toggle testID="hosts-use-relay" accessibilityLabel={t.hostsUseRelay(relay)} value={useRelay} onValueChange={setUseRelay} />

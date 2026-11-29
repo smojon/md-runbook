@@ -1601,20 +1601,22 @@ const en = {
   pairBody: (relay: string) => `The relay at ${relay} and its token are saved on this device; cells then run through it.`,
   pairBodyRelays: (relays: readonly string[]) => `The relays at ${relays.join(' and ')} and their tokens are saved on this device.`,
   pairReplaces: (url: string) => `This replaces the relay set up here (${url}).`,
+  pairReplacesToken: (urls: readonly string[]) => `This replaces the token for ${urls.join(' and ')}.`,
   pairReplacesList: (urls: readonly string[]) => `This replaces the relays set up here (${urls.join(', ')}).`,
   pairTrustRelayKeys: 'Trust the keys of the hosts behind a relay',
   pairTrustRelayKeysPoints: (fromCode: boolean) => [
     'A first connection through a relay can’t check the key: a relay in the wrong hands could pose as the host.',
     fromCode
-      ? 'On: the code came from your other device’s screen.'
-      : 'Off for a link: compare each fingerprint with your other device first.',
+      ? 'On for a code scanned with Pair with another device: keep it on only if it came from your other device.'
+      : 'Off for a link or another scan: compare each fingerprint with your other device first.',
   ],
   pairTrustOtherKeys: 'Trust the other hosts’ keys',
   /** Why a relay host's key isn't ticked by default: it needs your own tick. */
   pairKeyNotTicked: {
     joins: (group: string) => `Not ticked: it joins your group ${group}.`,
     relays: 'Not ticked: the relays change.',
-    link: 'Not ticked: from a link.',
+    link: 'Not ticked: a link, or not scanned with Pair with another device.',
+    token: 'Not ticked: a relay’s token changes.',
   },
   pairSigners: (n: number) =>
     (n === 1 ? 'Also the signers your other device trusts for 1 library' : `Also the signers your other device trusts for ${n} libraries`) +
@@ -1654,6 +1656,9 @@ const en = {
   // Hosts lists that name the relay (an address only)
   hostsWithRelay: (url: string) => `With the relay’s address (${url}), never its token`,
   hostsUseRelay: (url: string) => `Use the relay at ${url}`,
+  hostsRelayAdds: (place: number) => `Added as relay ${place}: your relays stay.`,
+  hostsRelayReplaces: (url: string) => `It replaces your second relay (${url}) and its saved token.`,
+  hostsRelayHave: (url: string) => `The relay at ${url} is one of yours already.`,
   hostsUseRelayHelp: 'Its token is not in the list: enter it under Relays, or pair with the sender’s device.',
 
   // Show QR Code: a link to the runbook's address, or the runbook itself

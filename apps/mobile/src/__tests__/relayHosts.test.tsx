@@ -6,12 +6,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as SecureStore from 'expo-secure-store';
-import { Platform } from 'react-native';
+import * as ScreenCapture from 'expo-screen-capture';
+import { AppState, Platform } from 'react-native';
 import { hostsJson, hostsLink, importHosts, readHosts, sharedHosts } from '../hosts/share';
 import { addHost, getHost, getHosts, loadHosts, pinHostKey, resetHosts, setHostPlatform, updateHost, validateHost } from '../hosts/store';
 import { t } from '../i18n';
 import { decodePairing, encodePairing } from '../pairing/payload';
-import { clearPendingPairing, setPendingPairing } from '../pairing/pending';
+import { clearPendingPairing, pendingPairing, setPendingPairing, takePairingScan } from '../pairing/pending';
 import { HostForm } from '../screens/HostForm';
 import { HostList } from '../screens/HostList';
 import { PairDeviceCard, PairScreen } from '../screens/Pairing';
@@ -35,9 +36,11 @@ import {
   resetSameOriginRelay,
   setRelayList,
   setRelaySettings,
-  setRelayUrl,
+  addRelayUrl,
   tokenKeyFor,
 } from '../ssh/relaySettings';
+import { HostsImport } from '../screens/HostsImport';
+import { ScanScreen } from '../screens/ScanScreen';
 import { TcpSocketStream } from '../ssh/tcpStream';
 import * as wsStream from '../ssh/wsStream';
 // Two files: the linter resolves ../ssh/transport as the web build does (transport.web.ts), Jest's ios project doesn't.
@@ -46,6 +49,17 @@ import { openTransport as phoneOpenTransport, transportReady as phoneTransportRe
 // eslint-disable-next-line import/no-duplicates
 import { openTransport as webOpenTransport, transportReady as webTransportReady } from '../ssh/transport.web';
 
+jest.mock('expo-screen-capture', () => ({
+  preventScreenCaptureAsync: jest.fn(async () => undefined),
+  allowScreenCaptureAsync: jest.fn(async () => undefined),
+  enableAppSwitcherProtectionAsync: jest.fn(async () => undefined),
+  disableAppSwitcherProtectionAsync: jest.fn(async () => undefined),
+}));
+// The camera: a host component whose onBarcodeScanned a test calls with a code's text.
+jest.mock('expo-camera', () => ({
+  CameraView: 'CameraView',
+  useCameraPermissions: () => [{ granted: true, canAskAgain: true }, jest.fn()],
+}));
 jest.mock('expo-router', () => ({
   Link: ({ children }: { children: unknown }) => children,
   Stack: { Screen: () => null },
@@ -208,14 +222,52 @@ describe('the relays’ settings', () => {
     expect(await getRelayList()).toEqual([]);
   });
 
-  it('a hosts list’s relay address: another address waits for its own token, never takes the first relay’s', async () => {
+  it('a hosts list’s relay address: added after yours (your relay and token stay), waiting for its own token', async () => {
     await setRelayList([{ url: 'wss://old.example.net', token: TOKEN }]);
-    await setRelayUrl('wss://old.example.net/');
-    expect(await getRelayList()).toEqual([{ url: 'wss://old.example.net', token: TOKEN }]);
-    await setRelayUrl('wss://new.example.net');
-    expect(await getRelayList()).toEqual([{ url: 'wss://new.example.net', token: '' }]);
-    expect(await getRelayEndpoints()).toEqual([]);
-    expect(await SecureStore.getItemAsync(tokenKeyFor('wss://old.example.net'))).toBeNull();
+    expect(await addRelayUrl('wss://old.example.net/')).toEqual({ kind: 'have' });
+    expect(await addRelayUrl('wss://new.example.net')).toEqual({ kind: 'add', place: 2 });
+    expect(await getRelayList()).toEqual([
+      { url: 'wss://old.example.net', token: TOKEN },
+      { url: 'wss://new.example.net', token: '' },
+    ]);
+    expect(await getRelayEndpoints()).toEqual([{ url: 'wss://old.example.net', token: TOKEN }]);
+    // Full: it takes the second's place (Import hosts says so first); the first and its token stay.
+    expect(await addRelayUrl('wss://r3.example.net')).toEqual({ kind: 'replace', replaced: 'wss://new.example.net' });
+    expect(await getRelayList()).toEqual([
+      { url: 'wss://old.example.net', token: TOKEN },
+      { url: 'wss://r3.example.net', token: '' },
+    ]);
+  });
+
+  it('Import hosts says what Use the relay does before you choose: added as relay 2, or replaces your second', async () => {
+    jest.replaceProperty(Platform, 'OS', 'web');
+    await setRelayList([{ url: 'wss://old.example.net', token: TOKEN }]);
+    const list = JSON.stringify({ format: 'md-runbook hosts v1', hosts: [web1], relay: 'wss://new.example.net' });
+    await render(<HostsImport packed={undefined} />);
+    await fireEvent.changeText(screen.getByTestId('hosts-import-text'), list);
+    await waitFor(() => expect(screen.getByTestId('hosts-relay-plan')).toHaveTextContent(t.hostsRelayAdds(2)));
+    await act(async () => {
+      await fireEvent(screen.getByTestId('hosts-use-relay'), 'valueChange', true);
+    });
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('hosts-import-go'));
+    });
+    await waitFor(async () =>
+      expect(await getRelayList()).toEqual([
+        { url: 'wss://old.example.net', token: TOKEN },
+        { url: 'wss://new.example.net', token: '' },
+      ]),
+    );
+    await screen.unmount();
+    resetHosts();
+    await loadHosts();
+    await setRelayList([
+      { url: 'wss://old.example.net', token: TOKEN },
+      { url: 'wss://r2.example.net', token: TOKEN2 },
+    ]);
+    await render(<HostsImport packed={undefined} />);
+    await fireEvent.changeText(screen.getByTestId('hosts-import-text'), list);
+    await waitFor(() => expect(screen.getByTestId('hosts-relay-plan')).toHaveTextContent(t.hostsRelayReplaces('wss://r2.example.net')));
   });
 
   it('phones: no ws:// or http:// relay, even to the phone itself (Android blocks cleartext)', () => {
@@ -328,6 +380,27 @@ describe('sharing and pairing carry the route', () => {
         hosts: [{ name: 'ops-prod', via: 'relay', relayName: 'prod-eu', hostKey: KEY }],
       },
     });
+  });
+
+  it('Pair a device on a phone: no screen capture while the code shows; hidden when the app leaves the front', async () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    let onChange: ((state: string) => void) | undefined;
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, handler) => {
+      onChange = handler as (state: string) => void;
+      return { remove: jest.fn() } as never;
+    });
+    await setRelayList([{ url: 'wss://r1.example.net', token: TOKEN }]);
+    await render(<PairDeviceCard onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByTestId('pair-code')).toBeTruthy());
+    expect(ScreenCapture.preventScreenCaptureAsync).toHaveBeenCalledWith('pairing-code');
+    expect(ScreenCapture.enableAppSwitcherProtectionAsync).toHaveBeenCalled();
+    await act(async () => onChange?.('inactive'));
+    expect(screen.queryByTestId('pair-code')).toBeNull();
+    expect(screen.getByTestId('pair-hidden')).toBeTruthy();
+    expect(ScreenCapture.allowScreenCaptureAsync).toHaveBeenCalledWith('pairing-code');
+    // Back in front: still hidden until Show again.
+    await act(async () => onChange?.('active'));
+    expect(screen.queryByTestId('pair-code')).toBeNull();
   });
 
   it('the receiving device: both relays saved; a relay host’s key trusted by default', async () => {
@@ -472,6 +545,62 @@ describe('sharing and pairing carry the route', () => {
   it('on a phone, a code whose relay is ws:// says why it can’t be used', () => {
     expect(decodePairing(encodePairing({ relay: 'ws://localhost:8080', token: TOKEN }))).toEqual({ problem: 'phone-cleartext' });
     expect(t.pairProblem['phone-cleartext']).toMatch(/wss:\/\//);
+  });
+
+  it('the same relay with another token is a change too: said, and no key ticked', async () => {
+    await setRelayList([{ url: 'wss://r1.example.net', token: TOKEN }]);
+    setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN2, hosts: [{ ...ops, hostKey: KEY }] }), 'code');
+    await render(<PairScreen />);
+    await waitFor(() => expect(screen.getByTestId('pair-replaces-token')).toHaveTextContent(t.pairReplacesToken(['wss://r1.example.net'])));
+    expect(screen.queryByTestId('pair-replaces')).toBeNull();
+    expect(screen.getByTestId('pair-not-ticked-ops-prod')).toHaveTextContent(t.pairKeyNotTicked.token);
+    expect(screen.getByTestId('pair-trust-key-ops-prod').props.accessibilityState).toMatchObject({ checked: false });
+  });
+
+  it('the same relay and token: nothing said, the relay host’s key ticked', async () => {
+    await setRelayList([{ url: 'wss://r1.example.net', token: TOKEN }]);
+    setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [{ ...ops, hostKey: KEY }] }), 'code');
+    await render(<PairScreen />);
+    await waitFor(() => expect(screen.getByTestId('pair-trust-key-ops-prod').props.accessibilityState).toMatchObject({ checked: true }));
+    expect(screen.queryByTestId('pair-replaces-token')).toBeNull();
+  });
+
+  it('a scan counts as your other device’s only when Relays → Pair with another device opened the camera', async () => {
+    const code = encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [{ ...ops, hostKey: KEY }] });
+    // Scan a code on the start screen (anyone's QR code): 'scan', nothing ticked.
+    await render(<ScanScreen />);
+    await act(async () => {
+      screen.getByTestId('scanner').props.onBarcodeScanned({ data: code });
+    });
+    expect(pendingPairing()?.source).toBe('scan');
+    await screen.unmount();
+    await render(<PairScreen />);
+    expect(screen.getByTestId('pair-trust-key-ops-prod').props.accessibilityState).toMatchObject({ checked: false });
+    expect(screen.getByTestId('pair-not-ticked-ops-prod')).toHaveTextContent(t.pairKeyNotTicked.link);
+    await screen.unmount();
+    clearPendingPairing();
+    // From Relays → Pair with another device: that scan is 'code'.
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    await render(<HostList />);
+    await waitFor(() => expect(screen.getByTestId('relay-pair-with')).toBeTruthy());
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('relay-pair-with'));
+    });
+    await screen.unmount();
+    await render(<ScanScreen />);
+    await act(async () => {
+      screen.getByTestId('scanner').props.onBarcodeScanned({ data: code });
+    });
+    expect(pendingPairing()?.source).toBe('code');
+    await screen.unmount();
+    // Taken once: the next scan screen, from anywhere else, is not armed.
+    expect(takePairingScan()).toBe(false);
+    clearPendingPairing();
+    await render(<ScanScreen />);
+    await act(async () => {
+      screen.getByTestId('scanner').props.onBarcodeScanned({ data: code });
+    });
+    expect(pendingPairing()?.source).toBe('scan');
   });
 
   it('says what it replaces when the relays set up here differ (a code with one of two)', async () => {
@@ -673,7 +802,7 @@ describe('the web transport', () => {
     expect(await webTransportReady(host)).toBe(t.relayHostNoRelay);
     expect(await phoneTransportReady(host)).toBe(t.relayHostNoRelay);
     expect(await phoneTransportReady({ id: 'b', ...web1 })).toBeUndefined();
-    await setRelayUrl('wss://r1.example');
+    await addRelayUrl('wss://r1.example');
     expect(await relayHostProblem()).toBe(t.relayHostNoToken);
     await setRelayList([{ url: 'wss://r1.example', token: TOKEN }]);
     // Phones: ready once a relay has a token, as the web.

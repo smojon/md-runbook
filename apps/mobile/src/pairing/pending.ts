@@ -1,13 +1,32 @@
 /**
  * The pairing waiting to be confirmed (screens/PairScreen.tsx): from a pairing link's fragment, or
- * a code scanned with Pair with another device. Kept in memory only, and handed over once: never
- * through the router's query (the token would land in the address bar and the history).
+ * a code scanned. Kept in memory only, and handed over once: never through the router's query (the
+ * token would land in the address bar and the history).
+ *
+ * Its source decides what the screen ticks by default: 'code' only for a code scanned with Relays
+ * → Pair with another device (armPairingScan, taken by the scan screen that button opens). Any
+ * other scan ('scan': Scan a code on the start screen reads labels and colleagues' codes) and
+ * every link ('link') are anyone's to show or send: nothing is trusted by default.
  */
 import { PAIR_MARKER, PAIR_PATH } from './payload';
 
-export type PendingSource = 'link' | 'code';
+/** 'code': scanned with Pair with another device; 'scan': any other scan; 'link': a pairing link. */
+export type PendingSource = 'link' | 'code' | 'scan';
 
 let pending: { payload: string; source: PendingSource } | undefined;
+let pairScanArmed = false;
+
+/** Relays → Pair with another device is opening the camera: that scan screen's pairing is 'code'. */
+export function armPairingScan(): void {
+  pairScanArmed = true;
+}
+
+/** Taken once, by the scan screen as it opens: a later scan screen (from elsewhere) is not armed. */
+export function takePairingScan(): boolean {
+  const armed = pairScanArmed;
+  pairScanArmed = false;
+  return armed;
+}
 
 export function setPendingPairing(payload: string, source: PendingSource): void {
   pending = { payload, source };

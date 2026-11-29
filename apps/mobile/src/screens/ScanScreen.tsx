@@ -14,7 +14,7 @@ import { t } from '../i18n';
 import { libraryLinkUrl } from '../runbooks/library';
 import { openRunbookLink } from '../runbooks/openLink';
 import { looksLikePairing } from '../pairing/payload';
-import { setPendingPairing } from '../pairing/pending';
+import { setPendingPairing, takePairingScan } from '../pairing/pending';
 import { cameraUsable } from '../ui/webCamera';
 import { themedStyles } from '../theme';
 
@@ -24,14 +24,17 @@ export function ScanScreen() {
   const [message, setMessage] = useState<string | undefined>();
   /** A code is being opened: the camera keeps reporting it many times a second. */
   const busy = useRef(false);
+  /** Opened from Relays → Pair with another device: a pairing scanned here is your other device's. */
+  const [forPairing] = useState(takePairingScan);
 
   const onScanned = (result: BarcodeScanningResult): void => {
     if (busy.current) return;
     busy.current = true;
-    // A pairing code (another device's Relay → Pair a device): to the screen that asks first. Handed
-    // over in memory: the token never goes in a route's query.
+    // A pairing code (another device's Relays → Pair a device): to the screen that asks first. Handed
+    // over in memory: the token never goes in a route's query. Only a scan opened for pairing is
+    // 'code'; any other (a label, anyone's QR code) is 'scan', so nothing is ticked by default.
     if (looksLikePairing(result.data)) {
-      setPendingPairing(result.data, 'code');
+      setPendingPairing(result.data, forPairing ? 'code' : 'scan');
       return router.replace('/pair');
     }
     // A colleague's hosts (Share hosts → Show as a QR code): to the import screen, which asks first.

@@ -279,16 +279,29 @@ export async function setRelaySettings(s: Pick<RelaySettings, 'url' | 'token'> |
   await setRelayList(s && s.token !== '' ? [{ url: s.url, token: s.token }] : []);
 }
 
+/** What adding a hosts list's relay does: nothing (yours already), a new place, or the second's. */
+export type RelayUrlPlan = { kind: 'have' } | { kind: 'add'; place: number } | { kind: 'replace'; replaced: string };
+
+/** The plan for `url` against the relays as they are (Import hosts says it before you choose). */
+export function relayUrlPlan(list: readonly RelayEntry[], url: string): RelayUrlPlan {
+  if (list.some((r) => relayKeyOf(r.url) === relayKeyOf(url))) return { kind: 'have' };
+  if (list.length < MAX_RELAYS) return { kind: 'add', place: list.length + 1 };
+  return { kind: 'replace', replaced: list[MAX_RELAYS - 1]!.url };
+}
+
 /**
- * The first relay's address (a hosts list that names its relay). Another address than the first
- * relay's takes its place with only the token saved for that address, if any: never the first
- * relay's token, which belongs to another relay. Then it waits for one (Relays shows it).
+ * Add a hosts list's relay address: after yours while there is room, else in place of your
+ * second (whose token goes with it: Import hosts says so first). Your first relay and its token
+ * always stay. The address comes with only the token saved for it, if any: none until you enter
+ * one (Relays shows it waiting).
  */
-export async function setRelayUrl(url: string): Promise<void> {
-  const [first, ...rest] = await getRelayList();
-  if (first && relayKeyOf(first.url) === relayKeyOf(url)) return;
-  const token = (await getSecret(tokenKeyFor(url))) ?? '';
-  await setRelayList([{ url, token }, ...rest.filter((r) => relayKeyOf(r.url) !== relayKeyOf(url))]);
+export async function addRelayUrl(url: string): Promise<RelayUrlPlan> {
+  const list = await getRelayList();
+  const plan = relayUrlPlan(list, url);
+  if (plan.kind === 'have') return plan;
+  const entry = { url: url.trim(), token: (await getSecret(tokenKeyFor(url))) ?? '' };
+  await setRelayList(plan.kind === 'add' ? [...list, entry] : [...list.slice(0, MAX_RELAYS - 1), entry]);
+  return plan;
 }
 
 /** Tests: ask the page's origin again. */

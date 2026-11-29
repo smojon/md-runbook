@@ -15,9 +15,10 @@
  */
 import { qrMatrix } from '@md-runbook/core/qr';
 import * as Clipboard from 'expo-clipboard';
+import * as ScreenCapture from 'expo-screen-capture';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SharedHost, groupJoins, importHosts, sharedHosts } from '../hosts/share';
 import { useHosts, useHostsLoaded } from '../hosts/store';
 import { t } from '../i18n';
@@ -40,6 +41,8 @@ import { Toggle } from '../ui/Toggle';
 
 /** How long the pairing code stays on screen. */
 export const PAIR_SHOW_MS = 60_000;
+/** expo-screen-capture's key for the pairing code (other screens may block capture too). */
+const PAIR_CAPTURE_KEY = 'pairing-code';
 /** Past this many modules a side, a code shown on a screen is hard for a phone to read. */
 export const PAIR_LARGE_MODULES = 89;
 
@@ -85,6 +88,35 @@ export function PairDeviceCard({ onClose }: { onClose(): void }) {
     const timer = setTimeout(() => setHidden(true), PAIR_SHOW_MS);
     return () => clearTimeout(timer);
   }, [hidden, shown]);
+  // While the code shows (it holds the token): no screenshot or recording of it on the phones
+  // (Android's FLAG_SECURE, which also blanks the app switcher's preview), and on iOS a blur over
+  // the app switcher's snapshot. Best effort: a failure leaves the hiding below.
+  const showing = !hidden && !!relay;
+  useEffect(() => {
+    if (Platform.OS === 'web' || !showing) return;
+    const quietly = (f: () => Promise<void>): void =>
+      void (async () => {
+        try {
+          await f();
+        } catch {
+          // not available here
+        }
+      })();
+    quietly(() => ScreenCapture.preventScreenCaptureAsync(PAIR_CAPTURE_KEY));
+    if (Platform.OS === 'ios') quietly(() => ScreenCapture.enableAppSwitcherProtectionAsync(1));
+    return () => {
+      quietly(() => ScreenCapture.allowScreenCaptureAsync(PAIR_CAPTURE_KEY));
+      if (Platform.OS === 'ios') quietly(() => ScreenCapture.disableAppSwitcherProtectionAsync());
+    };
+  }, [showing]);
+  // The code holds the token: hidden as soon as the app isn't in front (the app switcher's
+  // snapshot, another app on top), until Show again.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') setHidden(true);
+    });
+    return () => sub.remove();
+  }, []);
   const pub = publicBaseOf();
   // Each library at the public address as it is now (a change of address while the card is open counts).
   const publicAddress = pub?.base;
@@ -305,17 +337,24 @@ export function PairScreen() {
   }, [fragment]);
   const read = useMemo(() => (pending ? decodePairing(pending.payload) : undefined), [pending]);
   const pairing = read && 'pairing' in read ? read.pairing : undefined;
-  /** The relays set up here (their addresses), to say what the pairing replaces; null while read. */
-  const [current, setCurrent] = useState<string[] | null>(null);
+  /** The relays set up here, to say what the pairing replaces; null while read. */
+  const [saved, setSaved] = useState<RelaySettings[] | null>(null);
+  const current = saved?.map((r) => r.url) ?? null;
   useEffect(() => {
     let live = true;
-    void getRelayEndpoints().then((s) => live && setCurrent(s.map((r) => r.url)));
+    void getRelayEndpoints().then((s) => live && setSaved(s));
     return () => {
       live = false;
     };
   }, []);
-  const incoming = pairing ? (pairing.relays ?? [{ url: pairing.relay }]).map((r) => relayKeyOf(r.url)) : [];
+  const incomingRelays = pairing ? (pairing.relays ?? [{ url: pairing.relay, token: pairing.token }]) : [];
+  const incoming = incomingRelays.map((r) => relayKeyOf(r.url));
   const replaces = current !== null && current.length > 0 && current.map(relayKeyOf).join('\n') !== incoming.join('\n');
+  // The same addresses with another token: a change too (a token the other device's relay gave).
+  const tokenChanges =
+    !replaces && saved !== null
+      ? saved.filter((r, i) => incomingRelays[i] !== undefined && incomingRelays[i].token !== r.token).map((r) => r.url)
+      : [];
   const have = new Set(existing.map((h) => h.name.toLowerCase()));
   const hosts = pairing?.hosts ?? [];
   const fresh = hosts.filter((h) => !have.has(h.name.toLowerCase()));
@@ -339,7 +378,8 @@ export function PairScreen() {
     if (!hostsLoaded) return null;
     if (joins.has(h.name)) return t.pairKeyNotTicked.joins(joins.get(h.name)!);
     if (current === null) return null;
-    return replaces ? t.pairKeyNotTicked.relays : undefined;
+    if (replaces) return t.pairKeyNotTicked.relays;
+    return tokenChanges.length > 0 ? t.pairKeyNotTicked.token : undefined;
   };
   /** The user's own ticks, by entry; the rest follow the default. */
   const [ticked, setTicked] = useState<Record<number, boolean>>({});
@@ -387,6 +427,11 @@ export function PairScreen() {
           {replaces ? (
             <Text testID="pair-replaces" style={styles.warning}>
               {current?.length === 1 ? t.pairReplaces(current[0]!) : t.pairReplacesList(current ?? [])}
+            </Text>
+          ) : null}
+          {tokenChanges.length > 0 ? (
+            <Text testID="pair-replaces-token" style={styles.warning}>
+              {t.pairReplacesToken(tokenChanges)}
             </Text>
           ) : null}
           {pairing.signers && pairing.signers.length > 0 ? (

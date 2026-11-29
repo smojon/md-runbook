@@ -50,6 +50,7 @@ import {
 import { publicBaseOf, toPublicRelayUrl } from '../settings/publicAddress';
 import { normalizePublicUrl, publicUrlProblem, runtimeConfig, useRuntimeConfig } from '../settings/runtimeConfig';
 import { cameraUsable } from '../ui/webCamera';
+import { armPairingScan } from '../pairing/pending';
 import { PairDeviceCard } from './Pairing';
 import { SIGNER_NAME_RE } from '@md-runbook/core/signing';
 import { mono, themedStyles, usePalette } from '../theme';
@@ -1024,8 +1025,10 @@ function RelaySection() {
           testID="relay-pair-with"
           accessibilityRole="button"
           onPress={() => {
-            if (cameraUsable()) router.push('/scan');
-            else setNoCamera(true);
+            if (!cameraUsable()) return setNoCamera(true);
+            // That scan's pairing counts as your other device's (pairing/pending.ts).
+            armPairingScan();
+            router.push('/scan');
           }}
           style={styles.button}
         >
