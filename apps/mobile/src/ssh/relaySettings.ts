@@ -156,6 +156,19 @@ const SLOT_KEYS = ['relay.token', 'relay.token.2'] as const;
 const MIGRATED_KEY = 'relays.tokensByAddress';
 const isTrue = (v: unknown): v is true => v === true;
 
+/** Every relay token's secure-storage key starts so (by address, this server's, by place). */
+export const isRelayTokenKey = (key: string): boolean => key === 'relay.token' || key.startsWith('relay.token.');
+
+/**
+ * The secure-storage keys relay tokens may sit under, from what kv holds (no migration): each
+ * saved address's, this server's, and the old places (storage/freshInstall lists them).
+ */
+export async function savedRelayTokenKeys(): Promise<string[]> {
+  const [list, url] = await Promise.all([getJson(LIST_KEY, isList), getJson(URL_KEY, isString)]);
+  const urls = [...(list ?? []).map((e) => e.url), ...(url !== undefined ? [url] : [])];
+  return [...new Set([...urls.map(tokenKeyFor), tokenKeyFor(''), ...SLOT_KEYS])];
+}
+
 /**
  * Once: the tokens kept by place move to their addresses. Before 0.38 the web app had one relay
  * (`relay.url`, '' for this server's relay, and `relay.token`). On a phone a token without an

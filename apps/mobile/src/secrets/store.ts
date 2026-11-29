@@ -28,8 +28,14 @@ export function loadSecretNames(): Promise<void> {
   return loaded;
 }
 
+/**
+ * A stored secret's value: only for a name kv lists. A value without its name is one that outlived
+ * an uninstall (iOS keeps Keychain items): never used.
+ */
 export async function readSecret(name: string): Promise<string | undefined> {
   if (!VAR_NAME_RE.test(name)) return undefined;
+  await loadSecretNames();
+  if (!names.includes(name)) return undefined;
   return (await getSecret(keyOf(name))) ?? undefined;
 }
 
@@ -50,6 +56,12 @@ export async function forgetSecret(name: string): Promise<void> {
   names = names.filter((n) => n !== name);
   emit();
   await setJson(NAMES_KEY, names);
+}
+
+/** The secure-storage keys of the stored secrets (storage/freshInstall lists them). */
+export async function storedSecretKeys(): Promise<string[]> {
+  await loadSecretNames();
+  return names.map(keyOf);
 }
 
 export function useSecretNames(): readonly string[] {

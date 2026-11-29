@@ -29,8 +29,12 @@ import { createPasskey, forgetPasskey, loadPasskey, passkeysAvailable } from './
 import { type WebKeyBlocker, loadWebKey, makeWebKey, removeWebKey, webKeyBlocker, webKeysAvailable } from './webKey';
 import { loadSettings, outputSettings, setOutputSetting } from '../settings/store';
 
-const KEY = 'app-key.pkcs8';
-const ALIAS = 'ssh-app-key';
+/** Secure-storage key of a software key (PKCS#8): an earlier version's, or a phone without hardware keys. */
+export const APP_KEY_SECRET = 'app-key.pkcs8';
+const KEY = APP_KEY_SECRET;
+/** The hardware key's name in the Keychain or Android Keystore. */
+export const HARDWARE_KEY_ALIAS = 'ssh-app-key';
+const ALIAS = HARDWARE_KEY_ALIAS;
 const COMMENT = 'md-runbook-app';
 
 /**

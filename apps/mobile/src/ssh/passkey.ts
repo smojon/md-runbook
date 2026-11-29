@@ -12,7 +12,8 @@ import { Buffer } from 'buffer';
 import { Platform } from 'react-native';
 import { deleteSecret, getSecret, setSecret } from '../storage/secure';
 
-const RECORD = 'app-key.passkey';
+export const PASSKEY_SECRET = 'app-key.passkey';
+const RECORD = PASSKEY_SECRET;
 /** COSE ES256: ECDSA P-256 with SHA-256, the one curve OpenSSH's sk keys use. */
 const ES256 = -7;
 const TIMEOUT_MS = 120_000;

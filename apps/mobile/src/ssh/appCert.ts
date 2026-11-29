@@ -22,7 +22,8 @@ import { useSyncExternalStore } from 'react';
 import { deleteSecret, getSecret, setSecret } from '../storage/secure';
 import type { AppKey } from './appKey';
 
-const KEY = 'app-key.cert';
+export const APP_CERT_SECRET = 'app-key.cert';
+const KEY = APP_CERT_SECRET;
 /** Bigger than any certificate a CA issues (an RSA 16384 one fits). */
 export const MAX_CERT_TEXT = 64 * 1024;
 

@@ -9,6 +9,7 @@ import { retryReports } from '../reports/send';
 import { loadHosts } from '../hosts/store';
 import { loadRunbooks } from '../runbooks/store';
 import { capturePairingFragment } from '../pairing/pending';
+import { startInstallCheck } from '../storage/freshInstall';
 import { loadRuntimeConfig } from '../settings/runtimeConfig';
 import { loadPins } from '../runbooks/pins';
 import { loadViewModes } from '../runbooks/viewMode';
@@ -36,6 +37,10 @@ const framed = ((): boolean => {
 // A pairing link (/pair#…): its token is read from the fragment and taken out of the address bar
 // as soon as the app loads, before anything else can see or keep it (pairing/pending.ts).
 if (Platform.OS === 'web' && !framed) capturePairingFragment();
+
+// A fresh install deletes what an uninstall left in the Keychain (iOS keeps it), before anything
+// reads a secret: every secret read and write waits for this check (storage/freshInstall.ts).
+void startInstallCheck();
 
 /** A runbook or host opened by a link has the list under it, so the back arrow is always there. */
 export const unstable_settings = { initialRouteName: 'index' };

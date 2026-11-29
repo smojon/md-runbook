@@ -7,7 +7,8 @@ import { Platform } from 'react-native';
 import { anthropicRequest, describeHttpError, errorMessage, isValidApiKey } from '@md-runbook/core/anthropicStream';
 import { deleteSecret, getSecret, setSecret } from '../storage/secure';
 
-const KEY = 'ai.anthropicKey';
+export const API_KEY_SECRET = 'ai.anthropicKey';
+const KEY = API_KEY_SECRET;
 export const MODEL = 'claude-sonnet-5-5';
 export const PROVIDER_LABEL = 'Claude (Anthropic API)';
 

@@ -7,7 +7,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as SecureStore from 'expo-secure-store';
 import * as ScreenCapture from 'expo-screen-capture';
-import { AppState, Platform } from 'react-native';
+import { Alert, AppState, Platform } from 'react-native';
 import { hostsJson, hostsLink, importHosts, readHosts, sharedHosts } from '../hosts/share';
 import { addHost, getHost, getHosts, loadHosts, pinHostKey, resetHosts, setHostPlatform, updateHost, validateHost } from '../hosts/store';
 import { t } from '../i18n';
@@ -40,6 +40,9 @@ import {
   tokenKeyFor,
 } from '../ssh/relaySettings';
 import { HostsImport } from '../screens/HostsImport';
+import { forgetRelaysAndKeys } from '../ssh/forgetRelays';
+import { resetAppKey } from '../ssh/appKey';
+import { secretKeys, setSecret } from '../storage/secure';
 import { ScanScreen } from '../screens/ScanScreen';
 import { TcpSocketStream } from '../ssh/tcpStream';
 import * as wsStream from '../ssh/wsStream';
@@ -70,6 +73,7 @@ jest.mock('../ssh/appKey', () => ({
   appPublicKeyLine: async () => 'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAI md-runbook-app',
   appKeyInfo: async () => ({ storage: 'secure-store' }),
   appKey: async () => undefined,
+  resetAppKey: jest.fn(async () => undefined),
 }));
 
 const TOKEN = 'b04d6752122db1e60570b22f6eb68c93f9fb013f4466962cc33ea0c125920c43';
@@ -920,5 +924,73 @@ describe('the screens', () => {
     });
     await waitFor(() => expect(screen.getByTestId('relay-dropped')).toHaveTextContent(/Left out: a token without an address/));
     expect(await getRelayList()).toEqual([]);
+  });
+});
+
+describe('Forget relays and keys', () => {
+  /** A token whose relay is no longer saved (the index lists it): Forget finds it too. */
+  const ORPHAN = tokenKeyFor('wss://old.example.net');
+
+  async function paired(): Promise<{ relayHost: string; direct: string }> {
+    await setRelayList([
+      { url: 'wss://r1.example.net', token: TOKEN },
+      { url: 'wss://r2.example.net', token: TOKEN2 },
+    ]);
+    await setSecret(ORPHAN, TOKEN);
+    const relayHost = addHost(ops).id;
+    pinHostKey(relayHost, KEY);
+    const direct = addHost(web1).id;
+    pinHostKey(direct, KEY);
+    return { relayHost, direct };
+  }
+
+  it('removes the relays, every relay token, and the relay hosts with their pins; other hosts stay', async () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    const { relayHost, direct } = await paired();
+    setPendingPairing('mdrb-pair.v1.x', 'scan');
+    jest.mocked(resetAppKey).mockClear();
+
+    expect(await forgetRelaysAndKeys()).toEqual({ hosts: ['ops-prod'] });
+    expect(await getRelayList()).toEqual([]);
+    for (const k of [tokenKeyFor('wss://r1.example.net'), tokenKeyFor('wss://r2.example.net'), ORPHAN, 'relay.token'])
+      expect(await SecureStore.getItemAsync(k)).toBeNull();
+    expect((await secretKeys()).filter((k) => k.startsWith('relay.token'))).toEqual([]);
+    expect(getHost(relayHost)).toBeUndefined();
+    expect(getHost(direct)?.hostKey).toBe(KEY);
+    expect(pendingPairing()).toBeUndefined();
+    // The app's key goes too: it has no other way to throw it away.
+    expect(resetAppKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks first, in points; Cancel keeps everything, Forget clears the fields', async () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    await paired();
+    await render(<HostList />);
+    await waitFor(() => expect(screen.getByTestId('relay-url').props.value).toBe('wss://r1.example.net'));
+
+    const cancel = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('relay-forget'));
+    });
+    expect(cancel).toHaveBeenCalledWith(
+      'Forget relays and keys?',
+      t
+        .relayForgetPoints(1)
+        .map((p) => `• ${p}`)
+        .join('\n'),
+      expect.anything(),
+    );
+    expect(await getRelayList()).toHaveLength(2);
+    cancel.mockRestore();
+
+    jest.spyOn(Alert, 'alert').mockImplementation((_title, _body, buttons) => buttons?.find((b) => b.style === 'destructive')?.onPress?.());
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('relay-forget'));
+    });
+    await waitFor(() => expect(screen.getByTestId('relay-forgotten')).toHaveTextContent(t.relayForgotten));
+    expect(await getRelayList()).toEqual([]);
+    expect(screen.getByTestId('relay-url').props.value).toBe('');
+    expect(screen.getByTestId('relay-token').props.value).toBe('');
+    expect(screen.queryByTestId('relay-url-2')).toBeNull();
   });
 });

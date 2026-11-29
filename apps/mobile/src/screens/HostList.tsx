@@ -52,6 +52,8 @@ import { normalizePublicUrl, publicUrlProblem, runtimeConfig, useRuntimeConfig }
 import { cameraUsable } from '../ui/webCamera';
 import { armPairingScan } from '../pairing/pending';
 import { PairDeviceCard } from './Pairing';
+import { forgetRelaysAndKeys, useForgetCount } from '../ssh/forgetRelays';
+import { confirmThen } from '../ui/confirm';
 import { SIGNER_NAME_RE } from '@md-runbook/core/signing';
 import { mono, themedStyles, usePalette } from '../theme';
 import { Codicon } from '../ui/Codicon';
@@ -201,6 +203,8 @@ function AppKeySection() {
   const [storage, setStorage] = useState<KeyStorage | undefined>();
   /** Try again after an error (a hardware key that failed is not replaced by a software one). */
   const [attempt, setAttempt] = useState(0);
+  /** Forget relays and keys (Relays) threw the key away: the new one is read. */
+  const forgets = useForgetCount();
   useEffect(() => {
     let live = true;
     appPublicKeyLine().then(
@@ -218,7 +222,7 @@ function AppKeySection() {
     return () => {
       live = false;
     };
-  }, [attempt]);
+  }, [attempt, forgets]);
   const copy = async (): Promise<void> => {
     if (!line) return;
     await Clipboard.setStringAsync(line);
@@ -874,6 +878,29 @@ function RelaySection() {
   const typed = useRef<boolean[]>([]);
   /** What the last Save left out, and why. */
   const [dropped, setDropped] = useState<RelayDropped[]>([]);
+  /** Forget relays and keys: done, or why it stopped part way. */
+  const [forgot, setForgot] = useState<{ ok: true } | { ok: false; why: string } | undefined>();
+  const relayHosts = useHosts().filter((h) => h.via === 'relay').length;
+  const forget = (): void =>
+    confirmThen(t.relayForgetTitle, t.relayForgetPoints(relayHosts), t.relayForgetGo, () => {
+      setForgot(undefined);
+      setPairing(false);
+      void forgetRelaysAndKeys()
+        .then(
+          () => setForgot({ ok: true }),
+          (e: unknown) => setForgot({ ok: false, why: e instanceof Error ? e.message : String(e) }),
+        )
+        .finally(() => {
+          // The fields show what is saved now: no relay (this server's, on the web, as a fresh start).
+          touched.current = false;
+          loaded.current = [];
+          typed.current = [];
+          setSaved(false);
+          setTokenProblems([]);
+          setDropped([]);
+          setDrafts([{ url: own ?? '', token: '' }]);
+        });
+    });
   useEffect(() => {
     let live = true;
     void Promise.all([getRelayList(), sameOriginRelay()]).then(([list, here]) => {
@@ -1046,6 +1073,14 @@ function RelaySection() {
       ) : null}
       {/* Remounted after a save: it hands on what is saved. */}
       {pairing ? <PairDeviceCard key={saved ? 'saved' : 'before'} onClose={() => setPairing(false)} /> : null}
+      <Pressable testID="relay-forget" accessibilityRole="button" onPress={forget} style={styles.button}>
+        <Text style={styles.buttonText}>{t.relayForget}</Text>
+      </Pressable>
+      {forgot ? (
+        <Text testID="relay-forgotten" role="alert" style={forgot.ok ? styles.help : styles.error}>
+          {forgot.ok ? t.relayForgotten : t.relayForgetFailed(forgot.why)}
+        </Text>
+      ) : null}
     </View>
   );
 }

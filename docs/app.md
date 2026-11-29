@@ -215,6 +215,12 @@ The app never stores a password or reads a private key file.
   phone puts its own public key on the hosts.
 - **Import…** (or Scan a code) shows the list first, and leaves hosts with names you have alone.
   It trusts the sender's host keys only if you say so.
+- **A new install starts empty** (0.39). On iOS, the Keychain keeps its items through an
+  uninstall. So the first start of a new install deletes what it finds there:
+  - relay tokens, stored secrets and other tokens;
+  - the app's SSH key and its certificate.
+
+  An update keeps everything: the app only deletes when it has no data of its own yet.
 
 ## Trusting a server
 
@@ -476,6 +482,12 @@ An [ops host that only dials out](features/ops-outbound.md) has no port to reach
   address, list that address in the relay's `RELAY_ORIGINS`.
 - **On a phone**, the relay's address must be `wss://` or `https://`: Android blocks `ws://`,
   even to the phone itself.
+- **Forget relays and keys** (Relays) asks first, then removes:
+  - your relays and every relay token;
+  - the hosts reached through a relay, with their trusted keys (pairing again adds them back);
+  - this app's SSH key and its certificate: put the new key on your hosts.
+
+  Stored secrets and library tokens have their own **Forget**.
 
 What the errors mean (the same as in VS Code):
 

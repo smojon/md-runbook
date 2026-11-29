@@ -594,6 +594,24 @@ const en = {
   relayAddSecond: 'Add a second relay',
   relaySecondHelp: 'Tried when the first one fails before SSH starts.',
   relayRemoveSecond: 'Remove the second relay',
+  /** Forget relays and keys (ssh/forgetRelays.ts): the button, then the confirmation's title and points. */
+  relayForget: 'Forget relays and keys',
+  relayForgetTitle: 'Forget relays and keys?',
+  relayForgetPoints: (hosts: number): string[] => [
+    'Removes your relays and their tokens.',
+    ...(hosts === 0
+      ? []
+      : [
+          hosts === 1
+            ? 'Removes the host reached through a relay, with its trusted key.'
+            : `Removes the ${hosts} hosts reached through a relay, with their trusted keys.`,
+        ]),
+    'Throws away this app’s SSH key: hosts and signature checks need the new one.',
+    'Pair again to set up relays and hosts.',
+  ],
+  relayForgetGo: 'Forget',
+  relayForgotten: 'Relays and keys forgotten. Put the new public key on your hosts.',
+  relayForgetFailed: (why: string) => `Not all forgotten: ${why}`,
   /** setRelayList left an entry out: said under Relays after Save. */
   relayDropped: {
     'this-server-twice': 'Left out: this server’s relay is the first relay already.',

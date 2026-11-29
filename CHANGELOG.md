@@ -10,6 +10,17 @@
   - An invalid item stops the container with a message.
   - See [where the page may connect](apps/web/README.md#where-the-page-may-connect).
 
+### App: secrets after a reinstall
+
+- **A new install starts without secrets.** iOS keeps Keychain items through an uninstall.
+  - The first start of a new install deletes the relay tokens, secrets and SSH key it finds.
+  - An update keeps everything: the app deletes only when it has no data of its own.
+  - The app keeps a list of the keys it writes, in secure storage, to find them all.
+  - A stored secret is used only when its name is listed under Secrets.
+- **Forget relays and keys** under Hosts & settings → Relays, after a confirmation:
+  - removes the relays, every relay token, and the hosts reached through a relay with their keys;
+  - throws away the app's SSH key and its certificate. The next use makes a new one.
+
 ## 0.38.0
 
 What's new:

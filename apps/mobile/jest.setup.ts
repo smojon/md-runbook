@@ -24,6 +24,7 @@ jest.mock('./src/storage/docs', () => ({
   readDoc: async (id: string) => mockDocs.get(id),
   writeDoc: async (id: string, text: string) => void mockDocs.set(id, text),
   deleteDoc: async (id: string) => void mockDocs.delete(id),
+  anyDocs: async () => mockDocs.size > 0,
 }));
 
 // Local notifications (native): nothing asked yet; asking grants; scheduling returns ids. Tests

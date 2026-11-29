@@ -23,3 +23,9 @@ export async function deleteDoc(id: string): Promise<void> {
   const f = fileOf(id);
   if (f.exists) f.delete();
 }
+
+/** Whether any runbook copy is kept (an existing install: storage/freshInstall). */
+export async function anyDocs(): Promise<boolean> {
+  const d = dir();
+  return d.exists && d.list().length > 0;
+}

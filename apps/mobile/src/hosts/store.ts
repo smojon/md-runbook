@@ -130,6 +130,14 @@ export function removeHost(id: string): void {
   publish(hosts.filter((h) => h.id !== id));
 }
 
+/** Remove every host reached through a relay (Forget relays and keys); returns their names. */
+export async function removeRelayHosts(): Promise<string[]> {
+  await loadHosts();
+  const gone = hosts.filter((h) => h.via === 'relay');
+  if (gone.length > 0) publish(hosts.filter((h) => h.via !== 'relay'));
+  return gone.map((h) => h.name);
+}
+
 /** Remember (or forget, with undefined) the server's host key after the user trusted it. */
 export function pinHostKey(id: string, hostKey: string | undefined): void {
   publish(hosts.map((h) => (h.id === id ? { ...h, hostKey } : h)));

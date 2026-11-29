@@ -37,7 +37,7 @@ export interface AlertRegistration {
 
 const KEY = 'alertPush.v1';
 /** Before tokens were kept per server: the token of the one registration then. */
-const LEGACY_SECRET = 'alertPush.devicesToken';
+export const LEGACY_SECRET = 'alertPush.devicesToken';
 
 /** The secure-storage key of a server's devices token (keys allow only [A-Za-z0-9._-]). */
 export function devicesTokenKey(server: string): string {
@@ -78,6 +78,12 @@ export function loadAlertPush(): Promise<void> {
     current = r;
     emit();
   }));
+}
+
+/** The secure-storage keys of the saved registration's tokens (storage/freshInstall lists them). */
+export async function storedTokenKeys(): Promise<string[]> {
+  await loadAlertPush();
+  return current ? [devicesTokenKey(current.server), LEGACY_SECRET] : [LEGACY_SECRET];
 }
 
 async function save(r: AlertRegistration | undefined): Promise<void> {
