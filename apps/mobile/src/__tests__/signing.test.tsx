@@ -664,6 +664,26 @@ describe('signing again and co-signing in the app (the screen)', () => {
 });
 
 describe('the co-sign card names only the signatures that checked out', () => {
+  it('shows each block being co-signed in full: a line below the first ones can’t be hidden (threat model, 0.38.0)', async () => {
+    const code = Array.from({ length: 10 }, (_, i) => `echo step ${i + 1}`).join('\n');
+    const text = '# Ten\n\n' + fence('bash', code);
+    const signed = await signRunbook(text, signPlan(text, 'ten.md'), { name: 'ten', scopes: '', days: '', patterns: {} }, 'me', mockKey!);
+    if (!signed.ok) throw new Error(signed.errors.join('; '));
+    setSignerName('reviewer@example.net');
+    const r = addRunbook('ten.md', signed.text);
+    await render(<RunbookView id={r.id} />);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('more-actions'));
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('action-cosignRunbook'));
+    });
+    await waitFor(() => expect(screen.getByTestId('cosign-block-1')).toBeTruthy());
+    const block = screen.getByTestId('cosign-block-1');
+    expect(block.props.children).toBe(code);
+    expect(block.props.numberOfLines).toBeUndefined();
+  });
+
   it('a key trusted for a pattern of names shows its fingerprint; one not checked here is kept and named with its key; a bad one is left out', async () => {
     // alice's key for a pattern of names (alice*@example.net); carol (no key trusted for her) carries bob's genuine signature, carol2 a damaged one.
     addSigners(ALICE.replace('alice@example.net', 'alice*@example.net'));

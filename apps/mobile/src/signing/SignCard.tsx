@@ -230,8 +230,9 @@ export function SignCard({
           <Text testID="cosign-summary" style={[styles.body, styles.field]}>
             {t.cosignBody(request.manifest.cells.length)}
           </Text>
+          {/* In full: co-signing exists to catch what the first signer added, also below a block's first lines. */}
           {request.manifest.cells.map((c) => (
-            <Text key={c.n} style={styles.code} numberOfLines={3}>
+            <Text key={c.n} testID={`cosign-block-${c.n}`} style={styles.code}>
               {c.code}
             </Text>
           ))}

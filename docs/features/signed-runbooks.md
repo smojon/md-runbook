@@ -55,7 +55,7 @@ missing patterns. The key comes from `mdRunbook.signing.key`, or it asks.
 - **Sign Runbook** asks the same in a card at the top, and signs with the app's own key. On a
   phone the private key is in the Secure Enclave or Android Keystore, so it never leaves the
   hardware.
-- **Co-sign Runbook** shows the blocks being signed and adds your signature.
+- **Co-sign Runbook** shows the blocks being co-signed in full, and adds your signature.
 
 The signature is the same OpenSSH format (`ssh-keygen -Y sign`, ECDSA P-256), checked the same
 way.
