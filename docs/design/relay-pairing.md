@@ -141,7 +141,7 @@ Native 0.88.1, against this relay on a CI runner:
 
 - Android: the emulator, API 34, OkHttp 4.9.2.
 - iOS: the iPhone simulator, iOS 26.5, SocketRocket 0.7.1.
-- App runs 46198494274, 46202272960 and 46203449389: the device flow
+- App runs 46198494274, 46202272960, 46203449389 and 46205849403: the device flow
   `apps/mobile/e2e/maestro/relay.yaml`.
 
 | Question | Android | iOS |
@@ -158,7 +158,7 @@ Native 0.88.1, against this relay on a CI runner:
 | 4 MiB down, every byte checked | 463 ms (8.6 MiB/s) | 1103 ms (3.6 MiB/s) |
 | 2 MiB up, every byte checked | 192 ms (10.4 MiB/s) | 355 ms (5.6 MiB/s) |
 | A cell through the relay (SSH end to end) | runs | runs |
-| Hermes' `new URL` of `wss://Relay.Example.NET:8443/base/` | host `relay.example.net:8443`, port `8443`, path `/base/` | (pending) |
+| Hermes' `new URL` of `wss://Relay.Example.NET:8443/base/` | host `relay.example.net:8443`, port `8443`, path `/base/` | the same |
 
 What follows for the app:
 

@@ -104,6 +104,18 @@ jobs:
             echo "::error::apk-unsigned is not app-release.apk alone: $got"
             exit 1
           fi
+      # A CI device build (MD_RUNBOOK_E2E, app.config.js) allows cleartext to 127.0.0.1 with a
+      # network security config; a release has none.
+      - name: The APK is no CI device build
+        working-directory: ${{ runner.temp }}/apk
+        run: |
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/aapt2" dump xmltree --file AndroidManifest.xml app-release.apk > manifest.txt
+          if grep -q networkSecurityConfig manifest.txt; then
+            echo "::error::the APK has a network security config: it was built with MD_RUNBOOK_E2E"
+            exit 1
+          fi
+          rm manifest.txt
       - name: Sign it with the app signing key
         working-directory: ${{ runner.temp }}/apk
         env:

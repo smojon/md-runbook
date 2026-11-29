@@ -51,6 +51,16 @@ module.exports = ({ config }) => {
   if (buildNumber !== undefined && !/^\d{1,9}(\.\d{1,9}){0,2}$/.test(buildNumber))
     throw new Error(`MD_RUNBOOK_IOS_BUILD_NUMBER must be like 42 or 1.0.42, got ${JSON.stringify(buildNumber)}`);
   const e2e = process.env.MD_RUNBOOK_E2E === '1';
+  // A release never: TestFlight sets the build number (and push), a store or phone APK has
+  // Firebase or is built for arm64 (app-apk.yml, ABIS=arm64-v8a).
+  const release = [
+    buildNumber !== undefined && 'MD_RUNBOOK_IOS_BUILD_NUMBER',
+    iosPush && 'MD_RUNBOOK_IOS_PUSH',
+    googleServicesFile !== undefined && 'google-services.json',
+    /arm64/.test(process.env.ABIS ?? '') && `ABIS=${process.env.ABIS}`,
+  ].filter(Boolean);
+  if (e2e && release.length > 0)
+    throw new Error(`MD_RUNBOOK_E2E=1 is for CI device builds only, not with ${release.join(', ')} (a release build)`);
   const plugins = (config.plugins ?? []).map((p) =>
     Array.isArray(p) && p[0] === 'expo-notifications' ? ['expo-notifications', { ...p[1], enableRemoteNotifications: iosPush }] : p,
   );

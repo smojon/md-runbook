@@ -47,7 +47,17 @@ describe('relay addresses in a CI device build', () => {
       expect(appConfig({ config: { name: 'x' } }).extra?.e2e).toBeUndefined();
       env.MD_RUNBOOK_E2E = '1';
       expect(appConfig({ config: { name: 'x' } }).extra?.e2e).toBe(true);
+      // Never with a release's settings.
+      env.MD_RUNBOOK_IOS_BUILD_NUMBER = '42';
+      expect(() => appConfig({ config: { name: 'x' } })).toThrow(
+        /MD_RUNBOOK_E2E=1 is for CI device builds only, not with MD_RUNBOOK_IOS_BUILD_NUMBER/,
+      );
+      delete env.MD_RUNBOOK_IOS_BUILD_NUMBER;
+      env.ABIS = 'arm64-v8a';
+      expect(() => appConfig({ config: { name: 'x' } })).toThrow(/ABIS=arm64-v8a/);
     } finally {
+      delete env.MD_RUNBOOK_IOS_BUILD_NUMBER;
+      delete env.ABIS;
       if (saved === undefined) delete env.MD_RUNBOOK_E2E;
       else env.MD_RUNBOOK_E2E = saved;
     }

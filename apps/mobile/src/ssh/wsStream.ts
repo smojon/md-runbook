@@ -34,6 +34,8 @@ export { RELAY_CONNECT_TIMEOUT_MS };
 
 /** The largest frame sent: the relay takes up to 257 KiB, smaller frames interleave better. */
 const RELAY_CHUNK = 64 << 10;
+/** The largest frame taken: the relay's MAX_FRAME (one SSH packet and 1 KiB), its contract. */
+const RELAY_MAX_FRAME = (256 << 10) + 1024;
 
 /** The part of React Native's WebSocket (Libraries/WebSocket/WebSocket.js) used here. */
 export interface RnWebSocket {
@@ -68,39 +70,60 @@ export function scrub(message: string, token: string): string {
   return s.length > 200 ? `${s.slice(0, 200)}…` : s;
 }
 
+/**
+ * What a socket got between its open and the stream taking it over: frames (the SSH banner may
+ * come with the open), and its close if it came too. The stream replays them in order.
+ */
+export interface EarlyEvents {
+  frames: unknown[];
+  close?: { code: number; reason: string };
+}
+
+const closeOf = (e: { code?: unknown; reason?: unknown }): { code: number; reason: string } => ({
+  code: typeof e.code === 'number' ? e.code : 1005,
+  reason: typeof e.reason === 'string' ? e.reason : '',
+});
+
 /** An open relay WebSocket as the SSH library's Stream. */
 export class RnWebSocketStream extends BaseStream {
   private ended = false;
-  private lastError: string | undefined;
 
-  /** Takes over an open socket (its handlers). Bytes it got before are passed as `early`. */
+  /** Takes over an open socket (its handlers), replaying what it got before (`early`). */
   constructor(
     private readonly ws: RnWebSocket,
-    early: readonly Buffer[] = [],
+    early: EarlyEvents = { frames: [] },
   ) {
     super();
-    for (const b of early) this.onData(b);
     ws.onmessage = (e) => this.message(e.data);
-    ws.onerror = (e) => {
-      this.lastError = typeof e.message === 'string' ? e.message : undefined;
+    // React Native's error event is bare: the close that follows says why.
+    ws.onerror = () => undefined;
+    ws.onclose = (e) => {
+      const c = closeOf(e);
+      this.closed_(c.code, c.reason);
     };
-    ws.onclose = (e) => this.closed_(typeof e.code === 'number' ? e.code : 1005, typeof e.reason === 'string' ? e.reason : '');
+    for (const data of early.frames) this.message(data);
+    if (early.close) this.closed_(early.close.code, early.close.reason);
+    else if (ws.readyState !== OPEN) this.closed_(1006, '');
   }
 
   private message(data: unknown): void {
     if (this.ended) return;
     const bytes = binary(data);
-    if (!bytes) {
-      // A text frame ends the session at the relay too (docs/design/relay-pairing.md, splice).
-      this.fail(new Error('the relay sent a text frame'));
-      try {
-        this.ws.close(1003);
-      } catch {
-        // Already closing.
-      }
-      return;
-    }
+    // A text frame ends the session at the relay too (docs/design/relay-pairing.md, splice); a
+    // frame over the relay's limit is not one it sends.
+    if (!bytes) return this.refuse('the relay sent a text frame', 1003);
+    if (bytes.length > RELAY_MAX_FRAME) return this.refuse('the relay sent a frame over 257 KiB', 1009);
+    // An empty Buffer would read as the end of the stream.
     if (bytes.length > 0) this.onData(bytes);
+  }
+
+  private refuse(message: string, code: number): void {
+    this.fail(new Error(message));
+    try {
+      this.ws.close(code);
+    } catch {
+      // Already closing.
+    }
   }
 
   private closed_(code: number, reason: string): void {
@@ -111,9 +134,8 @@ export class RnWebSocketStream extends BaseStream {
       this.fireOnClose();
       return;
     }
-    const detail = this.lastError ?? reason;
-    const why = code === 1006 ? `cut${detail ? `: ${detail}` : ''}` : String(code);
-    this.fail(new Error(`the relay closed the connection (${why.length > 200 ? `${why.slice(0, 200)}…` : why})`));
+    const detail = scrub(reason, '');
+    this.fail(new Error(`the relay closed the connection (${code === 1006 ? `cut${detail ? `: ${detail}` : ''}` : String(code)})`));
   }
 
   private fail(error: Error): void {
@@ -167,8 +189,8 @@ function binary(data: unknown): Buffer | undefined {
   return undefined;
 }
 
-/** What a socket got between its open and the stream taking it over (the SSH banner may). */
-const early = new WeakMap<RnWebSocket, Buffer[]>();
+/** What each socket got before its stream took it over. */
+const early = new WeakMap<RnWebSocket, EarlyEvents>();
 
 const tokenOf = (protocols: readonly string[]): string => protocols.find((p) => p.startsWith('token.'))?.slice('token.'.length) ?? '';
 
@@ -191,7 +213,7 @@ export function rnRelayOpener(name: string, WebSocketImpl?: RnWebSocketConstruct
         return;
       }
       ws.binaryType = 'arraybuffer';
-      const got: Buffer[] = [];
+      const got: EarlyEvents = { frames: [] };
       let settled = false;
       const fail = (message: string): void => {
         if (settled) return;
@@ -210,12 +232,17 @@ export function rnRelayOpener(name: string, WebSocketImpl?: RnWebSocketConstruct
         reject(new Error(message));
       };
       const timer = setTimeout(() => fail(t.relayTimedOut(Math.max(1, Math.round(timeoutMs / 1000)))), timeoutMs);
+      // Kept as they come, for the stream to judge (a text frame, an empty or oversized one).
       ws.onmessage = (e) => {
-        const b = binary(e.data);
-        if (b) got.push(b);
+        if (settled) got.frames.push(e.data);
       };
       ws.onerror = () => undefined;
       ws.onclose = (e) => {
+        // Open already: the stream replays it.
+        if (settled) {
+          got.close ??= closeOf(e);
+          return;
+        }
         const reason = typeof e.reason === 'string' ? e.reason : '';
         const status = handshakeStatus(reason);
         if (status !== undefined) return fail(refusalMessage(status, name));
@@ -239,5 +266,5 @@ export function rnRelayOpener(name: string, WebSocketImpl?: RnWebSocketConstruct
  */
 export async function openRelayStream(options: RelayConnectOptions, WebSocketImpl?: RnWebSocketConstructor): Promise<BaseStream> {
   const { socket } = await connectThroughRelays(options, rnRelayOpener(options.name, WebSocketImpl));
-  return new RnWebSocketStream(socket, early.get(socket) ?? []);
+  return new RnWebSocketStream(socket, early.get(socket) ?? { frames: [] });
 }

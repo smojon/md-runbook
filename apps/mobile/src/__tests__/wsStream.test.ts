@@ -229,6 +229,63 @@ describe('openRelayStream (phones)', () => {
   });
 });
 
+describe('between the open and the stream (review of r38-phone-4)', () => {
+  it('an empty frame that comes with the open is not the end of the stream', async () => {
+    FakeWs.plan.push((ws) => {
+      ws.open('mdrb-relay.v1', Buffer.alloc(0));
+      ws.receive(Buffer.from('SSH-2.0-x\r\n'));
+    });
+    const stream = await open({ relays: [relay()], name: 'prod-eu' });
+    expect((await stream.read(100))?.toString()).toBe('SSH-2.0-x\r\n');
+  });
+
+  it('a text frame that comes with the open fails the stream', async () => {
+    FakeWs.plan.push((ws) => {
+      ws.open();
+      ws.receive('hello');
+    });
+    const stream = await open({ relays: [relay()], name: 'prod-eu' });
+    await expect(stream.read(10)).rejects.toThrow('the relay sent a text frame');
+    expect(FakeWs.made[0]!.closedWith).toEqual([1003]);
+  });
+
+  it('a close that comes with the open is replayed: a normal one after the bytes, another as an error', async () => {
+    FakeWs.plan.push(
+      (ws) => {
+        ws.open('mdrb-relay.v1', Buffer.from('bye'));
+        ws.closeFromPeer(1000);
+      },
+      (ws) => {
+        ws.open();
+        ws.closeFromPeer(4000);
+      },
+    );
+    const normal = await open({ relays: [relay()], name: 'prod-eu' });
+    expect((await normal.read(10))?.toString()).toBe('bye');
+    expect(await normal.read(10)).toBeNull();
+    const other = await open({ relays: [relay()], name: 'prod-eu' });
+    await expect(other.read(10)).rejects.toThrow('the relay closed the connection (4000)');
+  });
+
+  it('a frame over the relay’s 257 KiB fails the stream and closes with 1009', async () => {
+    FakeWs.plan.push((ws) => ws.open());
+    const stream = await open({ relays: [relay()], name: 'prod-eu' });
+    FakeWs.made[0]!.receive(Buffer.alloc((256 << 10) + 1024));
+    expect((await stream.read(1 << 20))?.length).toBe((256 << 10) + 1024);
+    FakeWs.made[0]!.receive(Buffer.alloc((256 << 10) + 1025));
+    await expect(stream.read(10)).rejects.toThrow('the relay sent a frame over 257 KiB');
+    expect(FakeWs.made[0]!.closedWith).toEqual([1009]);
+  });
+
+  it('a cut’s reason never shows a token', async () => {
+    FakeWs.plan.push((ws) => ws.open());
+    const stream = await open({ relays: [relay()], name: 'prod-eu' });
+    FakeWs.made[0]!.failWith(`reset by token.${TOKEN}`);
+    const err = (await stream.read(1).catch((e: unknown) => e)) as Error;
+    expect(err.message).toBe('the relay closed the connection (cut: reset by token.…)');
+  });
+});
+
 describe('scrub', () => {
   it('cuts tokens out and keeps messages short', () => {
     expect(scrub(`x ${TOKEN} y`, TOKEN)).toBe('x … y');
