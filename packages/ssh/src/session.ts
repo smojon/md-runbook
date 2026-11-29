@@ -173,9 +173,9 @@ export class RemoteSession {
     this.connecting ??= (async () => RemoteShell.connect(this.open, this.opts))().finally(() => (this.connecting = undefined));
     const shell = await this.connecting;
     if (this.closed) {
-      // close() came while it connected: nothing holds this shell, so it closes now (each waiter
-      // calls this; closing a closed shell does nothing).
-      await shell.close().catch(() => undefined);
+      // close() came while it connected: nothing holds this shell, so it closes now, unwaited (on
+      // a dead relay a close may never finish). Each waiter calls this; a second close does nothing.
+      void shell.close().catch(() => undefined);
       throw new Error(SESSION_CLOSED);
     }
     this.shell = shell;

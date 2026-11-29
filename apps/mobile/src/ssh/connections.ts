@@ -88,7 +88,11 @@ export async function connectionFor(host: Host, runbookId: string, shells?: Runb
   const id = keyOf(host.id, runbookId);
   const existing = entries.get(id);
   if (existing?.signature === signature) return existing;
-  if (existing) void existing.session.close().catch(() => undefined);
+  if (existing) {
+    // Out of the cache too: if the key fails below, the next run sets up a new one.
+    entries.delete(id);
+    void existing.session.close().catch(() => undefined);
+  }
   // The key's certificate first, when there is one (hosts that trust a CA).
   const [key, ...moreKeys] = await loginKeys(await appKey());
   // All shells were closed meanwhile (Forget relays and keys, a new key): this one would have the old key or route.

@@ -51,6 +51,14 @@ export interface AppKey {
 }
 
 let cached: Promise<AppKey> | undefined;
+/** Goes up each time the key is thrown away: a load that overlapped that is not kept. */
+let epoch = 0;
+
+/** Forget the key in memory; one being loaded meanwhile (maybe the old key) is not kept either. */
+function dropCachedKey(): void {
+  epoch++;
+  cached = undefined;
+}
 
 /** Web: the page can't keep a key the browser won't export (not https, or no IndexedDB). */
 export class InsecurePageError extends Error {
@@ -119,7 +127,25 @@ async function passkeyKey(): Promise<AppKey> {
 
 /** The key and where it is kept; made on the first call. */
 export function appKeyInfo(): Promise<AppKey> {
-  cached ??= (async () => {
+  if (cached) return cached;
+  const started = epoch;
+  const loading: Promise<AppKey> = loadAppKey().then(
+    (k) => {
+      // The key was thrown away while this loaded: what it read may be the old one.
+      if (epoch !== started && cached === loading) cached = undefined;
+      return k;
+    },
+    (e: unknown) => {
+      if (cached === loading) cached = undefined;
+      throw e;
+    },
+  );
+  cached = loading;
+  return loading;
+}
+
+function loadAppKey(): Promise<AppKey> {
+  return (async () => {
     if (passkeysAvailable()) {
       await loadSettings();
       // On the web the switch means a passkey: the authenticator asks for the person each time.
@@ -142,11 +168,7 @@ export function appKeyInfo(): Promise<AppKey> {
       if (!outputSettings().keyNeedsUser && hardwareUnsupported(e)) return softwareKey();
       throw e;
     }
-  })().catch((e: unknown) => {
-    cached = undefined;
-    throw e;
-  });
-  return cached;
+  })();
 }
 
 export async function appKey(): Promise<KeyPair> {
@@ -166,13 +188,18 @@ export async function appPublicKeyLine(): Promise<string> {
 
 /** Throw the key away; the next use makes a new one (hosts then need the new public key). */
 export async function resetAppKey(): Promise<void> {
-  cached = undefined;
-  await deleteSecret(KEY);
-  // A certificate is for one key: the CA signs the new one again.
-  await dropAppCert();
-  await HardwareKey?.remove(ALIAS);
-  if (webKeysAvailable()) await removeWebKey();
-  if (passkeysAvailable()) await forgetPasskey();
+  dropCachedKey();
+  try {
+    await deleteSecret(KEY);
+    // A certificate is for one key: the CA signs the new one again.
+    await dropAppCert();
+    await HardwareKey?.remove(ALIAS);
+    if (webKeysAvailable()) await removeWebKey();
+    if (passkeysAvailable()) await forgetPasskey();
+  } finally {
+    // Again: a key loaded meanwhile may be the old one (read before it was deleted).
+    dropCachedKey();
+  }
 }
 
 /**
@@ -182,7 +209,7 @@ export async function resetAppKey(): Promise<void> {
 export async function replaceWithUnexportableKey(): Promise<AppKey> {
   // Made first: if the browser refuses, the current key stays.
   const key: Promise<AppKey> = Promise.resolve({ pair: await makeWebKey(), storage: 'browser-key' });
-  cached = undefined;
+  dropCachedKey();
   // Open shells logged in with the old key (or set up meanwhile with it): they would keep it in memory.
   await withAllDisconnected(async () => {
     await deleteSecret(KEY);
@@ -203,7 +230,7 @@ export async function setKeyNeedsUser(on: boolean): Promise<AppKey> {
     // Made first: a refused or cancelled passkey leaves the current key and the setting as they were.
     const key: Promise<AppKey> = Promise.resolve({ pair: await createPasskey(), storage: 'passkey' });
     setOutputSetting('keyNeedsUser', true);
-    cached = undefined;
+    dropCachedKey();
     // Open shells logged in with the old key (or set up meanwhile with it): they would keep it in memory.
     await withAllDisconnected(async () => {
       await deleteSecret(KEY);

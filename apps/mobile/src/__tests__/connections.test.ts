@@ -90,6 +90,16 @@ describe('connections', () => {
     expect(await connectionFor(host, 'r-mid')).toBe(next);
   });
 
+  it('a replaced connection goes from the cache even when the new one fails: the next run is not stuck on a closed one', async () => {
+    const a = await connectionFor(host, 'r-sig');
+    jest.mocked(appKey).mockRejectedValueOnce(new Error('keystore busy'));
+    await expect(connectionFor({ ...host, port: 2222 }, 'r-sig')).rejects.toThrow('keystore busy');
+    expect(a.session.close).toHaveBeenCalled();
+    const next = await connectionFor(host, 'r-sig');
+    expect(next).not.toBe(a);
+    expect(next.session.isConnected).toBe(true);
+  });
+
   it('Forget closes again at the end even when it fails part way', async () => {
     let made: Awaited<ReturnType<typeof connectionFor>> | undefined;
     jest.mocked(resetAppKey).mockImplementationOnce(async () => {

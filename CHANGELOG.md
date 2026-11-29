@@ -27,9 +27,10 @@ What's new:
   - Over the cap a client gets 429, as for the other caps. Clients already explain it.
 
 - **No shell keeps the old key after the app's Forget relays and keys or a key change.**
-  - A connection set up meanwhile is closed at the end too.
-  - App and VS Code: a session closed while it connects closes the late shell. The cell says to
-    run again.
+  - A connection or key loaded meanwhile is dropped at the end too.
+  - App and VS Code: a session closed while it connects closes the late shell.
+  - Visible change: a step or retry still running when you restart the session, edit the host
+    or use Forget stops with "the session was closed: run again".
 
 ## 0.39.0
 

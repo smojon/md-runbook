@@ -5,19 +5,45 @@ const mockSecrets = new Map<string, string>();
 jest.mock('../storage/secure', () => ({
   getSecret: async (k: string) => mockSecrets.get(k) ?? null,
   setSecret: async (k: string, v: string) => void mockSecrets.set(k, v),
-  deleteSecret: async (k: string) => void mockSecrets.delete(k),
+  deleteSecret: async (k: string) => {
+    await mockBeforeDelete?.(k);
+    mockSecrets.delete(k);
+  },
 }));
+let mockBeforeDelete: ((k: string) => Promise<void>) | undefined;
+
+type AppKeyModule = typeof import('../ssh/appKey');
+const fresh = (): AppKeyModule => {
+  let m: AppKeyModule | undefined;
+  jest.isolateModules(() => {
+    m = jest.requireActual<AppKeyModule>('../ssh/appKey');
+  });
+  return m!;
+};
 
 describe("the app's key", () => {
-  it('is made once, kept in secure storage and read back', async () => {
-    type AppKeyModule = typeof import('../ssh/appKey');
-    const fresh = (): AppKeyModule => {
-      let m: AppKeyModule | undefined;
-      jest.isolateModules(() => {
-        m = jest.requireActual<AppKeyModule>('../ssh/appKey');
-      });
-      return m!;
+  it('a key loaded while it is thrown away (the old one) is not kept: the next use makes a new one', async () => {
+    const { appKeyInfo, appPublicKeyLine, resetAppKey } = fresh();
+    const line = await appPublicKeyLine();
+    let during: string | undefined;
+    mockBeforeDelete = async () => {
+      mockBeforeDelete = undefined;
+      // A connection set up during Forget: it reads the key before the delete.
+      during = await appPublicKeyLine();
     };
+    try {
+      await resetAppKey();
+    } finally {
+      mockBeforeDelete = undefined;
+    }
+    expect(hostKeyId(during!)).toBe(hostKeyId(line));
+    const after = await appKeyInfo();
+    expect(hostKeyId(await appPublicKeyLine())).not.toBe(hostKeyId(line));
+    expect(await appKeyInfo()).toBe(after);
+    await resetAppKey();
+  });
+
+  it('is made once, kept in secure storage and read back', async () => {
     const { appKey, appPublicKeyLine, resetAppKey } = fresh();
     const line = await appPublicKeyLine();
     expect(line).toMatch(/^ecdsa-sha2-nistp256 AAAA\S+ md-runbook-app$/);

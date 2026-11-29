@@ -328,7 +328,11 @@ class RemoteHosts implements RemoteTargets, vscode.Disposable {
     const id = this.connectionKey(nb, host);
     const existing = this.connections.get(id);
     if (existing?.signature === signature) return existing;
-    if (existing) void existing.session.close().catch(() => undefined);
+    if (existing) {
+      // Out of the map too: if getting the keys fails below, the next run sets up a new one.
+      this.connections.delete(id);
+      void existing.session.close().catch(() => undefined);
+    }
     const keys = await this.keys();
     if (keys.length === 0) {
       throw new Error('No SSH key: add yours to the SSH agent (ssh-add), or use Hosts… → Copy md-runbook Public Key and add it to the host.');
