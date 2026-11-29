@@ -456,7 +456,13 @@ An [ops host that only dials out](features/ops-outbound.md) has no port to reach
 - **Shared hosts lists** carry the host's name at the relay. An app before 0.38 ignores it and
   would try the host name directly: update the apps first.
 - **In a browser**, a refused connection has no status. The app names the likely causes: the
-  token, the name not allowed for it, or the host's connector down.
+  token, the name not allowed for it, the host's connector down, or the page's origin.
+- **The web app's origin:** a browser always sends it. Unless the relay serves the web app's own
+  address, list that address in the relay's `RELAY_ORIGINS`.
+- **On a phone**, the relay's address must be `wss://` or `https://`: Android blocks `ws://`,
+  even to the phone itself.
+- **Not on phones yet** in this build: a host behind a relay says so, and nothing connects to its
+  host name.
 
 What the errors mean (the same as in VS Code):
 

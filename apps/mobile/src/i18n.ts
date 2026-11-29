@@ -569,6 +569,13 @@ const en = {
   relayAddSecond: 'Add a second relay',
   relaySecondHelp: 'Tried when the first one fails before SSH starts.',
   relayRemoveSecond: 'Remove the second relay',
+  /** setRelayList left an entry out: said under Relays after Save. */
+  relayDropped: {
+    'this-server-twice': 'Left out: this server’s relay is the first relay already.',
+    'no-address': 'Left out: a token without an address.',
+    twice: 'Left out: the same relay twice.',
+    'too-many': 'Left out: two relays at most.',
+  },
   /** A token the relay won't take (relayRules.relayTokenIssue): never shows the token or a character of it. */
   relayTokenIssue: {
     empty: 'Enter the relay’s token.',
@@ -583,6 +590,8 @@ const en = {
   /** transportReady for a host behind a relay. */
   relayHostNoRelay: 'This host goes through a relay; none is set up yet.',
   relayHostNoToken: 'This host goes through a relay; no relay token is saved yet.',
+  /** iOS and Android until the phones' WebSocket stream: never a TCP connection to such a host. */
+  relayHostNotOnPhones: 'Hosts behind a relay can’t be reached from a phone in this version: use the web app or VS Code.',
   /** A relay that couldn't connect to a host behind it (ssh/relayConnect.ts): `relay` is its address. */
   relayFailure: (relay: string, why: string) => `Relay ${relay}: ${why}`,
   relayFailures: (lines: readonly string[]) => (lines.length === 1 ? (lines[0] ?? '') : `No relay could connect. ${lines.join(' · ')}`),
@@ -601,7 +610,7 @@ const en = {
   relayClosed: 'refused or dropped the connection',
   /** A browser hears no status from a refused WebSocket: the likely causes. */
   relayRefusedWeb: (name: string) =>
-    `refused ${name} (a browser doesn’t say why): token refused, ${name} not allowed for it, or its connector down`,
+    `refused ${name} (a browser doesn’t say why): token refused, ${name} not allowed for it, its connector down, or this page’s origin not in the relay’s RELAY_ORIGINS`,
   relayRefusal: {
     400: 'the relay could not use the request',
     401: 'token refused: set it again',
@@ -612,6 +621,8 @@ const en = {
     504: (name: string) => `ops host ${name} didn’t answer`,
   },
   /** A 503's x-md-runbook-reason word; none (an older relay) and no-connector say the same. */
+  /** A 503 on a phone: React Native tells the status, never the relay's reason word. */
+  relayUnavailablePhone: (name: string) => `ops host ${name} not connected to this relay, busy, or its connector can’t reach sshd`,
   relayUnavailable: {
     'no-connector': (name: string) => `ops host ${name} not connected to this relay`,
     busy: (name: string) => `ops host ${name} is busy (its connector is at its session limit)`,
@@ -1527,6 +1538,7 @@ const en = {
     invalid: 'Not a relay address: wss://relay.example.net',
     insecure: 'The relay’s address must be wss:// (ws:// only on this machine).',
     loopback6: 'ws://[::1] is blocked by the web app’s security policy: use ws://localhost or ws://127.0.0.1.',
+    'phone-cleartext': 'On a phone the relay’s address must be wss:// or https://: Android blocks ws:// even to this device.',
   },
   pairDevice: 'Pair a device',
   pairDevicePoints: [
@@ -1566,7 +1578,15 @@ const en = {
   pairBody: (relay: string) => `The relay at ${relay} and its token are saved on this device; cells then run through it.`,
   pairBodyRelays: (relays: readonly string[]) => `The relays at ${relays.join(' and ')} and their tokens are saved on this device.`,
   pairReplaces: (url: string) => `This replaces the relay set up here (${url}).`,
-  pairTrustRelayKeys: 'On for hosts behind a relay: a relay could pose as the host at a first connection.',
+  pairReplacesList: (urls: readonly string[]) => `This replaces the relays set up here (${urls.join(', ')}).`,
+  pairTrustRelayKeys: 'Trust the keys of the hosts behind a relay',
+  pairTrustRelayKeysPoints: (fromCode: boolean) => [
+    'A first connection through a relay can’t check the key: a relay in the wrong hands could pose as the host.',
+    fromCode
+      ? 'On: the code came from your other device’s screen.'
+      : 'Off for a link: compare each fingerprint with your other device first.',
+  ],
+  pairTrustOtherKeys: 'Trust the other hosts’ keys',
   pairSigners: (n: number) =>
     (n === 1 ? 'Also the signers your other device trusts for 1 library' : `Also the signers your other device trusts for ${n} libraries`) +
     ': only to compare, never trusted by themselves.',
@@ -1604,7 +1624,7 @@ const en = {
   // Hosts lists that name the relay (an address only)
   hostsWithRelay: (url: string) => `With the relay’s address (${url}), never its token`,
   hostsUseRelay: (url: string) => `Use the relay at ${url}`,
-  hostsUseRelayHelp: 'Its token is not in the list: enter it under Relay, or pair with the sender’s device.',
+  hostsUseRelayHelp: 'Its token is not in the list: enter it under Relays, or pair with the sender’s device.',
 
   // Show QR Code: a link to the runbook's address, or the runbook itself
   qrLinkMode: 'Link to its address',

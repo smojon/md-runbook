@@ -29,15 +29,19 @@ import {
   getRelayEndpoints,
   getRelayList,
   getRelaySettings,
+  relayKeyOf,
   relayTokenProblem,
+  relayUrlProblem,
   resetSameOriginRelay,
   setRelayList,
   setRelaySettings,
   setRelayUrl,
+  tokenKeyFor,
 } from '../ssh/relaySettings';
+import { TcpSocketStream } from '../ssh/tcpStream';
 // Two files: the linter resolves ../ssh/transport as the web build does (transport.web.ts), Jest's ios project doesn't.
 // eslint-disable-next-line import/no-duplicates
-import { transportReady as phoneTransportReady } from '../ssh/transport';
+import { openTransport as phoneOpenTransport, transportReady as phoneTransportReady } from '../ssh/transport';
 // eslint-disable-next-line import/no-duplicates
 import { openTransport as webOpenTransport, transportReady as webTransportReady } from '../ssh/transport.web';
 
@@ -58,6 +62,18 @@ const TOKEN2 = 'c'.repeat(40);
 const KEY = 'ecdsa-sha2-nistp256 AAAAkey=';
 const ops = { name: 'ops-prod', hostname: 'ops-prod', port: 2222, username: 'ops', via: 'relay' as const, relayName: 'prod-eu' };
 const web1 = { name: 'web-1', hostname: 'web1.example.net', port: 22, username: 'deploy' };
+const USED_RELAYS = [
+  '',
+  'wss://relay.example.net',
+  'wss://relay2.example.net',
+  'wss://r1.example.net',
+  'wss://r2.example.net',
+  'wss://r3.example.net',
+  'wss://old.example.net',
+  'wss://new.example.net',
+  'wss://r1.example',
+  'wss://r2.example',
+];
 const PAIR_INFO = { name: 'md-runbook-relay', protocol: 1, version: '1.1.0', capabilities: ['ssh', 'pair.v1'] };
 const V1_INFO = { name: 'md-runbook-relay', protocol: 1, version: '1.0.0', capabilities: ['ssh'] };
 
@@ -74,7 +90,8 @@ function infoServer(answers: Record<string, object | number>, seen: string[] = [
 
 beforeEach(async () => {
   await AsyncStorage.clear();
-  for (const k of ['relay.token', 'relay.token.2']) await SecureStore.deleteItemAsync(k);
+  // Tokens by place (before) and by address (now): the secure-store mock lives for the whole file.
+  for (const k of ['relay.token', 'relay.token.2', ...USED_RELAYS.map(tokenKeyFor)]) await SecureStore.deleteItemAsync(k);
   resetHosts();
   resetSameOriginRelay();
   clearPendingPairing();
@@ -140,6 +157,21 @@ describe('the relays’ settings', () => {
       { url: 'wss://relay2.example.net' },
     ]);
     expect(JSON.parse((await AsyncStorage.getItem('relay.url'))!)).toBe('wss://relay.example.net');
+    // The tokens now sit under their addresses.
+    expect(await SecureStore.getItemAsync(tokenKeyFor('wss://relay.example.net'))).toBe(TOKEN);
+    expect(await SecureStore.getItemAsync(tokenKeyFor('wss://relay2.example.net'))).toBe(TOKEN2);
+  });
+
+  it('a phone: a token without an address (a Keychain entry that outlived a reinstall) is no relay', async () => {
+    await SecureStore.setItemAsync('relay.token', TOKEN);
+    expect(await getRelayList()).toEqual([]);
+  });
+
+  it('a token belongs to its address: one key per normalized address, never by place', () => {
+    expect(relayKeyOf('WSS://Relay.Example.net/')).toBe(relayKeyOf('https://relay.example.net'));
+    expect(tokenKeyFor('wss://relay.example.net')).not.toBe(tokenKeyFor('wss://relay2.example.net'));
+    // Secure-store keys: letters, digits, . - _ only.
+    for (const u of USED_RELAYS) expect(tokenKeyFor(u)).toMatch(/^[A-Za-z0-9._-]+$/);
   });
 
   it('keep at most two, tokens in secure storage only (never with the addresses)', async () => {
@@ -152,22 +184,41 @@ describe('the relays’ settings', () => {
       { url: 'wss://r1.example.net', token: TOKEN },
       { url: 'wss://r2.example.net', token: TOKEN2 },
     ]);
-    expect(await SecureStore.getItemAsync('relay.token.2')).toBe(TOKEN2);
+    expect(await SecureStore.getItemAsync(tokenKeyFor('wss://r2.example.net'))).toBe(TOKEN2);
     const plain = JSON.stringify(await Promise.all((await AsyncStorage.getAllKeys()).map((k) => AsyncStorage.getItem(k))));
     expect(plain).not.toContain(TOKEN);
     expect(plain).not.toContain(TOKEN2);
-    // Removing the first moves the second up, token and all.
-    await setRelayList([{ url: 'wss://r2.example.net', token: TOKEN2 }]);
+    // Removing the first moves the second up, token and all; the removed one's token goes.
+    expect(await setRelayList([{ url: 'wss://r2.example.net', token: TOKEN2 }])).toEqual([]);
     expect(await getRelayList()).toEqual([{ url: 'wss://r2.example.net', token: TOKEN2 }]);
-    expect(await SecureStore.getItemAsync('relay.token.2')).toBeNull();
+    expect(await SecureStore.getItemAsync(tokenKeyFor('wss://r1.example.net'))).toBeNull();
+    // What is left out, and why.
+    expect(
+      await setRelayList([
+        { url: 'wss://r1.example.net', token: TOKEN },
+        { url: 'WSS://R1.example.net/', token: TOKEN2 },
+        { url: '', token: TOKEN2 },
+      ]),
+    ).toEqual(['twice', 'no-address']);
     await setRelaySettings(undefined);
     expect(await getRelayList()).toEqual([]);
   });
 
-  it('a hosts list’s relay address replaces the first address only: its token stays', async () => {
+  it('a hosts list’s relay address: another address waits for its own token, never takes the first relay’s', async () => {
     await setRelayList([{ url: 'wss://old.example.net', token: TOKEN }]);
+    await setRelayUrl('wss://old.example.net/');
+    expect(await getRelayList()).toEqual([{ url: 'wss://old.example.net', token: TOKEN }]);
     await setRelayUrl('wss://new.example.net');
-    expect(await getRelayList()).toEqual([{ url: 'wss://new.example.net', token: TOKEN }]);
+    expect(await getRelayList()).toEqual([{ url: 'wss://new.example.net', token: '' }]);
+    expect(await getRelayEndpoints()).toEqual([]);
+    expect(await SecureStore.getItemAsync(tokenKeyFor('wss://old.example.net'))).toBeNull();
+  });
+
+  it('phones: no ws:// or http:// relay, even to the phone itself (Android blocks cleartext)', () => {
+    expect(relayUrlProblem('ws://localhost:8022')).toBe('phone-cleartext');
+    expect(relayUrlProblem('http://127.0.0.1:8022')).toBe('phone-cleartext');
+    expect(relayUrlProblem('ws://relay.example.net')).toBe('insecure');
+    expect(relayUrlProblem('wss://relay.example.net')).toBeUndefined();
   });
 
   it('tokens as the CLI and VS Code check them: no connector token, 24 characters at least', () => {
@@ -283,7 +334,7 @@ describe('sharing and pairing carry the route', () => {
     setPendingPairing(encodePairing({ relay: relays[0]!.url, token: TOKEN, relays, hosts: [{ ...ops, hostKey: KEY }] }), 'code');
     await render(<PairScreen />);
     expect(screen.getByText(/r1\.example\.net and wss:\/\/r2\.example\.net/)).toBeTruthy();
-    expect(screen.getByTestId('pair-trust-keys').props.accessibilityState).toMatchObject({ checked: true });
+    expect(screen.getByTestId('pair-trust-relay-keys').props.accessibilityState).toMatchObject({ checked: true });
     await act(async () => {
       await fireEvent.press(screen.getByTestId('pair-go'));
     });
@@ -296,6 +347,47 @@ describe('sharing and pairing carry the route', () => {
     setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [{ ...web1, hostKey: KEY }] }), 'code');
     await render(<PairScreen />);
     expect(screen.getByTestId('pair-trust-keys').props.accessibilityState).toMatchObject({ checked: false });
+    expect(screen.queryByTestId('pair-trust-relay-keys')).toBeNull();
+  });
+
+  it('a mixed code: only the relay host’s key is trusted by default; fingerprints shown; a group join warned', async () => {
+    addHost({ ...web1, name: 'mine', group: 'prod' });
+    const db = { name: 'db-1', hostname: 'db.corp', port: 22, username: 'ops', group: 'prod', hostKey: 'ecdsa-sha2-nistp256 AAAAother=' };
+    setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [{ ...ops, hostKey: KEY }, db] }), 'code');
+    await render(<PairScreen />);
+    expect(screen.getByTestId('pair-trust-relay-keys').props.accessibilityState).toMatchObject({ checked: true });
+    expect(screen.getByTestId('pair-trust-keys').props.accessibilityState).toMatchObject({ checked: false });
+    await waitFor(() => expect(screen.getByTestId('pair-fp-ops-prod')).toHaveTextContent(/^SHA256:/));
+    expect(screen.getByTestId('pair-fp-db-1')).toHaveTextContent(/^SHA256:/);
+    expect(screen.getByTestId('pair-joins-db-1')).toHaveTextContent(/prod/);
+    expect(screen.getByTestId('pair-joining')).toBeTruthy();
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('pair-go'));
+    });
+    await waitFor(() => expect(screen.getByTestId('pair-done')).toBeTruthy());
+    expect(getHosts().find((h) => h.name === 'ops-prod')?.hostKey).toBe(KEY);
+    expect(getHosts().find((h) => h.name === 'db-1')?.hostKey).toBeUndefined();
+  });
+
+  it('a link (anyone can send one): no key trusted by default, behind a relay or not', async () => {
+    setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [{ ...ops, hostKey: KEY }] }), 'link');
+    await render(<PairScreen />);
+    expect(screen.getByTestId('pair-trust-relay-keys').props.accessibilityState).toMatchObject({ checked: false });
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('pair-go'));
+    });
+    await waitFor(() => expect(screen.getByTestId('pair-done')).toBeTruthy());
+    expect(getHosts()[0]?.hostKey).toBeUndefined();
+  });
+
+  it('says what it replaces when the relays set up here differ (a code with one of two)', async () => {
+    await setRelayList([
+      { url: 'wss://r1.example.net', token: TOKEN },
+      { url: 'wss://r2.example.net', token: TOKEN2 },
+    ]);
+    setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN }), 'code');
+    await render(<PairScreen />);
+    await waitFor(() => expect(screen.getByTestId('pair-replaces')).toHaveTextContent(/r1\.example\.net, wss:\/\/r2\.example\.net/));
   });
 });
 
@@ -321,6 +413,11 @@ describe('connecting through the relays', () => {
   });
 
   it('refusals in plain words, from the status and the reason word only', () => {
+    // A phone hears a 503's status, never its reason word: the three likely causes.
+    expect(refusalMessage(503, 'prod-eu')).toBe(
+      'HTTP 503 (ops host prod-eu not connected to this relay, busy, or its connector can’t reach sshd)',
+    );
+    jest.replaceProperty(Platform, 'OS', 'web');
     expect(refusalMessage(401, 'prod-eu')).toBe('HTTP 401 (token refused: set it again)');
     expect(refusalMessage(403, 'prod-eu')).toMatch(/^HTTP 403 \(token not allowed for prod-eu/);
     expect(refusalMessage(503, 'prod-eu')).toBe('HTTP 503 (ops host prod-eu not connected to this relay)');
@@ -485,8 +582,16 @@ describe('the web transport', () => {
     await setRelayUrl('wss://r1.example');
     expect(await relayHostProblem()).toBe(t.relayHostNoToken);
     await setRelayList([{ url: 'wss://r1.example', token: TOKEN }]);
-    expect(await phoneTransportReady(host)).toBeUndefined();
+    // Phones: never TCP to a relay host's hostname; said until the WebSocket stream is there.
+    expect(await phoneTransportReady(host)).toBe(t.relayHostNotOnPhones);
     expect(await webTransportReady(host)).toBeUndefined();
+  });
+
+  it('phones: a relay host is refused, never dialled over TCP (runs and Install My Key alike)', async () => {
+    const tcp = jest.spyOn(TcpSocketStream, 'connect');
+    await setRelayList([{ url: 'wss://r1.example', token: TOKEN }]);
+    await expect(phoneOpenTransport({ id: 'a', ...ops })).rejects.toThrow(t.relayHostNotOnPhones);
+    expect(tcp).not.toHaveBeenCalled();
   });
 });
 
@@ -547,5 +652,35 @@ describe('the screens', () => {
     await fireEvent.changeText(screen.getByTestId('relay-url-2'), 'ws://secret-host.example.net');
     expect(screen.getByTestId('relay-url-problem-2')).toHaveTextContent(t.relayUrlProblem.insecure);
     expect(screen.queryAllByText(/secret-host/)).toEqual([]);
+  });
+
+  it('Relays: a changed address drops the token shown, so it never goes to another relay', async () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    await setRelayList([{ url: 'wss://r1.example.net', token: TOKEN }]);
+    await render(<HostList />);
+    await waitFor(() => expect(screen.getByTestId('relay-url').props.value).toBe('wss://r1.example.net'));
+    expect(screen.getByTestId('relay-token').props.value).toBe(TOKEN);
+    await fireEvent.changeText(screen.getByTestId('relay-url'), 'wss://r2.example.net');
+    expect(screen.getByTestId('relay-token').props.value).toBe('');
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('relay-save'));
+    });
+    expect(screen.getByTestId('relay-token-problem')).toHaveTextContent(t.relayTokenIssue.empty);
+    expect(await getRelayList()).toEqual([{ url: 'wss://r1.example.net', token: TOKEN }]);
+    // Back to the first address: its own token again.
+    await fireEvent.changeText(screen.getByTestId('relay-url'), 'wss://r1.example.net/');
+    expect(screen.getByTestId('relay-token').props.value).toBe(TOKEN);
+  });
+
+  it('Relays on a phone: a token without an address is left out, and it says so', async () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    await render(<HostList />);
+    await waitFor(() => expect(screen.getByTestId('relay-settings')).toBeTruthy());
+    await fireEvent.changeText(screen.getByTestId('relay-token'), TOKEN);
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('relay-save'));
+    });
+    await waitFor(() => expect(screen.getByTestId('relay-dropped')).toHaveTextContent(/Left out: a token without an address/));
+    expect(await getRelayList()).toEqual([]);
   });
 });

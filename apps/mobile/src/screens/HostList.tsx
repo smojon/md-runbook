@@ -37,9 +37,11 @@ import { notificationsSupported, turnOnNotifications } from '../notifications/ru
 import type { RelayTokenIssue } from '@md-runbook/ssh/relayRules';
 import {
   MAX_RELAYS,
+  RelayDropped,
   RelayEntry,
   getRelayList,
   getRelayUrlSetting,
+  relayKeyOf,
   relayTokenProblem,
   relayUrlProblem,
   sameOriginRelay,
@@ -866,6 +868,11 @@ function RelaySection() {
   const [noCamera, setNoCamera] = useState(false);
   /** Typed before the saved relays were read: kept. */
   const touched = useRef(false);
+  /** The relays as read (a token belongs to its address), and which tokens were typed here. */
+  const loaded = useRef<RelayEntry[]>([]);
+  const typed = useRef<boolean[]>([]);
+  /** What the last Save left out, and why. */
+  const [dropped, setDropped] = useState<RelayDropped[]>([]);
   useEffect(() => {
     let live = true;
     void Promise.all([getRelayList(), sameOriginRelay()]).then(([list, here]) => {
@@ -874,6 +881,7 @@ function RelaySection() {
       if (touched.current) return;
       // The address the user set wins; none set: this server's relay.
       const shown = list.map((e, i) => ({ url: i === 0 && e.url === '' ? (here ?? '') : e.url, token: e.token }));
+      loaded.current = shown;
       setDrafts(shown.length > 0 ? shown : [{ url: here ?? '', token: '' }]);
     });
     return () => {
@@ -888,7 +896,20 @@ function RelaySection() {
     setSaved(false);
     setDrafts(next);
   };
-  const edit = (i: number, part: Partial<RelayEntry>): void => change(drafts.map((d, k) => (k === i ? { ...d, ...part } : d)));
+  const edit = (i: number, part: Partial<RelayEntry>): void =>
+    change(
+      drafts.map((d, k) => {
+        if (k !== i) return d;
+        const next = { ...d, ...part };
+        if (part.token !== undefined) typed.current[i] = true;
+        // Another address: its own token only (none until one is typed), never this one's.
+        else if (part.url !== undefined && !typed.current[i]) {
+          const was = loaded.current[i];
+          next.token = was && relayKeyOf(was.url) === relayKeyOf(next.url) ? was.token : '';
+        }
+        return next;
+      }),
+    );
   const save = async (): Promise<void> => {
     // Refused here rather than as a failed connection later. An address with no token: asked for,
     // unless it is this server's relay (emptying the token removes a relay, as before).
@@ -897,8 +918,9 @@ function RelaySection() {
     );
     setTokenProblems(problems);
     if (blocked || problems.some((p) => p !== undefined)) return;
-    // On the phones there is no "this server's relay": an entry with no address is none.
-    await setRelayList(web ? drafts : drafts.filter((d) => d.url.trim() !== ''));
+    // On the phones there is no "this server's relay": an entry with a token and no address is
+    // left out, and Relays says so.
+    setDropped(await setRelayList(drafts));
     setSaved(true);
   };
   return (
@@ -980,6 +1002,8 @@ function RelaySection() {
             accessibilityRole="button"
             onPress={() => {
               setTokenProblems(tokenProblems.slice(0, 1));
+              loaded.current = loaded.current.slice(0, 1);
+              typed.current = typed.current.slice(0, 1);
               change(drafts.slice(0, 1));
             }}
             style={styles.button}
@@ -1008,6 +1032,9 @@ function RelaySection() {
           <Text style={styles.buttonText}>{t.pairWithDevice}</Text>
         </Pressable>
       </View>
+      {dropped.length > 0 ? (
+        <Points testID="relay-dropped" role="alert" items={dropped.map((d) => t.relayDropped[d])} textStyle={styles.error} />
+      ) : null}
       <Text style={styles.help}>{t.pairWithDeviceHelp}</Text>
       {noCamera ? (
         <Text testID="relay-no-camera" role="alert" style={styles.error}>

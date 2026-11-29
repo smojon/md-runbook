@@ -8,9 +8,11 @@
  */
 import type { RunbookShells } from '@md-runbook/core';
 import { RemoteSession, hostKeyId } from '@md-runbook/ssh';
+import { Platform } from 'react-native';
 import type { Host } from '../hosts/store';
 import { appKey } from './appKey';
 import { appCert, loadAppCert, loginKeys } from './appCert';
+import { getRelayEndpoints, relayKeyOf } from './relaySettings';
 import { openTransport } from './transport';
 
 export interface Connection {
@@ -37,15 +39,33 @@ const signatureOf = (h: Host, shells: RunbookShells | undefined): string =>
 const keyOf = (hostId: string, runbookId: string): string => `${hostId}\n${runbookId}`;
 const entries = new Map<string, Entry>();
 
+/** FNV-1a of a token: the signature never holds a token, though it stays in memory. */
+function digestOf(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16);
+}
+
+/**
+ * The route, as VS Code signs it: a host behind a relay (its name there), and the relays it goes
+ * through with their tokens (the web reaches every host through the first). A change of relay or
+ * token ends the session, so no shell keeps going through a relay the user took out.
+ */
+async function routeSignature(h: Host): Promise<string> {
+  if (h.via !== 'relay' && Platform.OS !== 'web') return '';
+  const relays = await getRelayEndpoints();
+  return `${h.via ?? ''}:${h.relayName ?? ''}:${relays.map((r) => `${relayKeyOf(r.url)}#${digestOf(r.token)}`).join(',')}`;
+}
+
 /**
  * The connection of a runbook to a host, made on first use; replaced when the host's address, user
- * or trusted key changed, the runbook's `shell:` (the shells the server starts for it), or the
- * key's certificate (attached, replaced or removed).
+ * or trusted key changed, the runbook's `shell:` (the shells the server starts for it), the
+ * key's certificate (attached, replaced or removed), or the route (a relay, its token).
  */
 export async function connectionFor(host: Host, runbookId: string, shells?: RunbookShells): Promise<Connection> {
   await loadAppCert();
   const cert = appCert();
-  const signature = `${signatureOf(host, shells)}:${cert ? `${cert.caFingerprint}/${cert.serial}/${cert.validBefore}` : ''}`;
+  const signature = `${signatureOf(host, shells)}:${cert ? `${cert.caFingerprint}/${cert.serial}/${cert.validBefore}` : ''}:${await routeSignature(host)}`;
   const id = keyOf(host.id, runbookId);
   const existing = entries.get(id);
   if (existing?.signature === signature) return existing;

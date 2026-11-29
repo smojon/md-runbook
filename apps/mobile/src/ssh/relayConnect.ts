@@ -16,24 +16,14 @@
  * pinned under the host's hostname and port).
  */
 import { PAIR_CAPABILITY, RELAY_NAME, RELAY_PROTOCOL, RELAY_SUBPROTOCOL, relayReason } from '@md-runbook/ssh/relayRules';
+import { Platform } from 'react-native';
 import { t } from '../i18n';
-import { RelaySettings, getRelayEndpoints, getRelayList, relayTokenProblem, relayUrlProblem } from './relaySettings';
+import { RelaySettings, getRelayEndpoints, getRelayList, relayBases, relayTokenProblem, relayUrlProblem } from './relaySettings';
 
-export { RELAY_PROTOCOL, RELAY_SUBPROTOCOL };
+export { RELAY_PROTOCOL, RELAY_SUBPROTOCOL, relayBases };
 
 /** Per relay, for the server-info check and the WebSocket together. */
 export const RELAY_CONNECT_TIMEOUT_MS = 20_000;
-
-/**
- * The WebSocket and HTTP bases of a relay address relayUrlProblem took (wss:// or https://, either
- * works), from the parsed scheme, host and path, without trailing slashes.
- */
-export function relayBases(url: string): { ws: string; http: string } {
-  const u = new URL(url.trim());
-  const secure = u.protocol === 'wss:' || u.protocol === 'https:';
-  const rest = `//${u.host}${u.pathname.replace(/\/+$/, '')}`;
-  return { ws: `${secure ? 'wss' : 'ws'}:${rest}`, http: `${secure ? 'https' : 'http'}:${rest}` };
-}
 
 /** The WebSocket address of a host behind the relay: its name in the query, never a token. */
 export function connectUrl(relayUrl: string, name: string): string {
@@ -90,7 +80,12 @@ export function refusalMessage(status: number, name: string, extra: { reason?: s
     403: () => r[403](name),
     404: () => r[404],
     429: () => r[429](retry && /^\d{1,6}$/.test(retry) ? retry : undefined),
-    503: () => t.relayUnavailable[relayReason(extra.reason) ?? 'no-connector'](name),
+    503: () => {
+      const word = relayReason(extra.reason);
+      // A phone hears the status only (React Native gives no header): the three likely causes.
+      if (word === undefined && Platform.OS !== 'web') return t.relayUnavailablePhone(name);
+      return t.relayUnavailable[word ?? 'no-connector'](name);
+    },
     504: () => r[504](name),
   };
   // A number key: nothing from Object.prototype answers.

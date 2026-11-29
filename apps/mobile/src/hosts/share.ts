@@ -94,10 +94,29 @@ export function readHosts(input: string): { hosts: SharedHost[]; relay?: string 
 }
 
 /**
- * Add the hosts the app doesn't have yet (by name); those it has are left alone. Their host keys
- * are trusted only when `trustKeys` (the sender is trusted): otherwise the first connection asks.
+ * The groups of yours a list's new hosts would join (by host name): Run on a Group then runs on
+ * them too, so the screens warn before adding them.
  */
-export function importHosts(hosts: readonly SharedHost[], trustKeys: boolean): { added: string[]; skipped: string[] } {
+export function groupJoins(existing: readonly Host[], hosts: readonly SharedHost[]): Map<string, string> {
+  const have = new Set(existing.map((h) => h.name.toLowerCase()));
+  const groups = new Map(existing.flatMap((h) => (h.group ? [[h.group.toLowerCase(), h.group] as const] : [])));
+  const joins = new Map<string, string>();
+  for (const h of hosts) {
+    const g = !have.has(h.name.toLowerCase()) && h.group ? groups.get(h.group.toLowerCase()) : undefined;
+    if (g !== undefined) joins.set(h.name, g);
+  }
+  return joins;
+}
+
+/**
+ * Add the hosts the app doesn't have yet (by name); those it has are left alone. Their host keys
+ * are trusted only when `trustKeys` (the sender is trusted), or for the hosts named in it (lower
+ * case: pairing trusts the keys of hosts behind a relay only): otherwise the first connection asks.
+ */
+export function importHosts(
+  hosts: readonly SharedHost[],
+  trustKeys: boolean | ReadonlySet<string>,
+): { added: string[]; skipped: string[] } {
   const have = new Set(getHosts().map((h) => h.name.toLowerCase()));
   const added: string[] = [];
   const skipped: string[] = [];
@@ -108,7 +127,8 @@ export function importHosts(hosts: readonly SharedHost[], trustKeys: boolean): {
     }
     const { hostKey, ...input } = s;
     const h = addHost(input);
-    if (trustKeys && hostKey) pinHostKey(h.id, hostKey);
+    const trusted = typeof trustKeys === 'boolean' ? trustKeys : trustKeys.has(s.name.toLowerCase());
+    if (trusted && hostKey) pinHostKey(h.id, hostKey);
     have.add(s.name.toLowerCase());
     added.push(s.name);
   }

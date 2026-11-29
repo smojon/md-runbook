@@ -74,6 +74,7 @@ export function HostsImport({ packed }: { packed: string | undefined }) {
             return (
               <Text key={h.name} style={have.has(h.name.toLowerCase()) ? styles.skip : styles.item}>
                 {`${h.group ? `${h.group} · ` : ''}${h.name}: ${h.username}@${h.hostname}${h.port === 22 ? '' : `:${h.port}`}`}
+                {h.via === 'relay' ? ` · ${t.hostViaRelayMeta(h.relayName ?? '')}` : ''}
                 {have.has(h.name.toLowerCase()) ? ` (${t.hostsAlreadyHave})` : ''}
                 {group !== undefined ? (
                   <Text testID={`hosts-import-joins-${h.name}`} style={styles.warn}>

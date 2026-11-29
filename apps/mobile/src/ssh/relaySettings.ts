@@ -11,11 +11,12 @@
  * when it answers /v1/server-info as one (a container behind a proxy that sends /v1/ to the relay,
  * or a tunnel). The token is always the user's to give (typed, or from pairing).
  *
- * Saved as `relays.v1` (`[{url}]`). The first token keeps the key of the single relay before
- * 0.38 (`relay.token`), whose address (`relay.url`) is read while there is no list yet, and is
- * still written for an older version of the web app.
+ * Saved as `relays.v1` (`[{url}]`), each token under its address's key (tokenKeyFor), as VS Code
+ * keeps them. The single relay of before 0.38 (`relay.url`, `relay.token`) is migrated once, and
+ * still written for an older version of the web app (a rollback).
  */
 import { RelayTokenIssue, relayTokenIssue } from '@md-runbook/ssh/relayRules';
+import { Platform } from 'react-native';
 import { pageOrigin } from '../settings/runtimeConfig';
 import { getJson, setJson } from '../storage/kv';
 import { deleteSecret, getSecret, setSecret } from '../storage/secure';
@@ -39,8 +40,6 @@ export interface RelayEntry {
 export const MAX_RELAYS = 2;
 const LIST_KEY = 'relays.v1';
 const URL_KEY = 'relay.url';
-/** The first relay's token keeps the key of before 0.38; secure-store keys allow `.` and digits. */
-const tokenKey = (i: number): string => (i === 0 ? 'relay.token' : `relay.token.${i + 1}`);
 const isString = (v: unknown): v is string => typeof v === 'string';
 const isList = (v: unknown): v is { url: string }[] =>
   Array.isArray(v) && v.every((e) => typeof e === 'object' && e !== null && typeof (e as { url?: unknown }).url === 'string');
@@ -67,9 +66,11 @@ export function relayTokenProblem(token: string): RelayTokenIssue | undefined {
  * Why this can't be a relay address, or undefined: wss:// or https:// (ws:// and http:// only for
  * this machine), a host, no user name, query or fragment. ws://[::1] is refused (`loopback6`):
  * the web app's content security policy allows ws:// to localhost and 127.0.0.1 only
- * (public/index.html), so the app would take the address and then fail to connect.
+ * (public/index.html), so the app would take the address and then fail to connect. On the
+ * phones, ws:// and http:// are refused even for this machine (`phone-cleartext`): Android's
+ * release builds block cleartext connections; one rule for both phones.
  */
-export function relayUrlProblem(url: string): 'invalid' | 'insecure' | 'loopback6' | undefined {
+export function relayUrlProblem(url: string): 'invalid' | 'insecure' | 'loopback6' | 'phone-cleartext' | undefined {
   const s = url.trim();
   if (s === '' || /[\s\\]/.test(s) || /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(s)) return 'invalid';
   let u: URL;
@@ -80,9 +81,22 @@ export function relayUrlProblem(url: string): 'invalid' | 'insecure' | 'loopback
   }
   if (!u.hostname || u.username || u.password || u.search || u.hash || s.includes('#') || s.includes('?')) return 'invalid';
   if (u.protocol === 'wss:' || u.protocol === 'https:') return undefined;
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
+  if ((u.protocol === 'ws:' || u.protocol === 'http:') && local && Platform.OS !== 'web') return 'phone-cleartext';
   if ((u.protocol === 'ws:' || u.protocol === 'http:') && /^(localhost|127\.0\.0\.1)$/.test(u.hostname)) return undefined;
   if ((u.protocol === 'ws:' || u.protocol === 'http:') && u.hostname === '[::1]') return 'loopback6';
   return u.protocol === 'ws:' || u.protocol === 'http:' ? 'insecure' : 'invalid';
+}
+
+/**
+ * The WebSocket and HTTP bases of a relay address relayUrlProblem took (wss:// or https://, either
+ * works), from the parsed scheme, host and path, without trailing slashes.
+ */
+export function relayBases(url: string): { ws: string; http: string } {
+  const u = new URL(url.trim());
+  const secure = u.protocol === 'wss:' || u.protocol === 'https:';
+  const rest = `//${u.host}${u.pathname.replace(/\/+$/, '')}`;
+  return { ws: `${secure ? 'wss' : 'ws'}:${rest}`, http: `${secure ? 'https' : 'http'}:${rest}` };
 }
 
 let detected: Promise<string | undefined> | undefined;
@@ -109,47 +123,122 @@ export function sameOriginRelay(fetcher?: typeof fetch): Promise<string | undefi
   })());
 }
 
-/** The relays' addresses as saved (before 0.38: the single relay's, when one was set up). */
-async function savedAddresses(): Promise<string[]> {
-  const list = await getJson(LIST_KEY, isList);
-  if (list) return list.slice(0, MAX_RELAYS).map((e) => e.url);
-  const [url, token] = await Promise.all([getJson(URL_KEY, isString), getSecret(tokenKey(0))]);
-  return url || token ? [url ?? ''] : [];
-}
-
-/** The relays as the settings hold them, in order, with their tokens ('' when none). */
-export async function getRelayList(): Promise<RelayEntry[]> {
-  const urls = await savedAddresses();
-  return Promise.all(urls.map(async (url, i) => ({ url, token: (await getSecret(tokenKey(i))) ?? '' })));
+/**
+ * The relay address's key (as VS Code keys its relay tokens: hostList.ts relayKey): the parsed
+ * scheme as ws or wss, host and path without trailing slashes, lower-cased. '' is this server's
+ * relay. An address that doesn't parse keys as typed, trimmed and lower-cased.
+ */
+export function relayKeyOf(url: string): string {
+  if (url.trim() === '') return '';
+  try {
+    return relayBases(url).ws.toLowerCase();
+  } catch {
+    return url.trim().toLowerCase();
+  }
 }
 
 /**
- * Save the relays, in order (at most two). An entry with no token is left out, as is one with no
- * address after the first (only the first may be this server's relay). An address that is this
- * server's relay is kept as none, so the user's own address is never replaced by it.
+ * The secure-storage key of a relay's token. By address, never by place: a changed address has no
+ * token until one is entered, so a token never goes to another relay. Secure-store keys allow
+ * letters, digits, `.`, `-` and `_` only: anything else is written `_xx` (its code in hex).
  */
-export async function setRelayList(entries: readonly RelayEntry[]): Promise<void> {
+export function tokenKeyFor(url: string): string {
+  const key = relayKeyOf(url);
+  if (key === '') return 'relay.token.this-server';
+  return `relay.token.${[...key].map((ch) => (/[A-Za-z0-9.-]/.test(ch) ? ch : `_${ch.codePointAt(0)!.toString(16).padStart(2, '0')}`)).join('')}`;
+}
+
+/** Tokens by place (before 0.38 one, `relay.token`; an unreleased 0.38 build also `relay.token.2`). */
+const SLOT_KEYS = ['relay.token', 'relay.token.2'] as const;
+const MIGRATED_KEY = 'relays.tokensByAddress';
+const isTrue = (v: unknown): v is true => v === true;
+
+/**
+ * Once: the tokens kept by place move to their addresses. Before 0.38 the web app had one relay
+ * (`relay.url`, '' for this server's relay, and `relay.token`). On a phone a token without an
+ * address (a Keychain entry that outlived a reinstall) is no relay: left alone.
+ */
+async function migrate(): Promise<void> {
+  if (await getJson(MIGRATED_KEY, isTrue)) return;
+  const list = await getJson(LIST_KEY, isList);
+  let urls: string[];
+  if (list) urls = list.slice(0, MAX_RELAYS).map((e) => e.url);
+  else {
+    const [url, token] = await Promise.all([getJson(URL_KEY, isString), getSecret(SLOT_KEYS[0])]);
+    urls = url || token ? [url ?? ''] : [];
+  }
+  urls = urls.filter((u, i) => u !== '' || (i === 0 && Platform.OS === 'web'));
+  for (const [i, url] of urls.entries()) {
+    const slot = SLOT_KEYS[i];
+    const token = slot ? await getSecret(slot) : null;
+    if (token && !(await getSecret(tokenKeyFor(url)))) await setSecret(tokenKeyFor(url), token);
+  }
+  await setJson(
+    LIST_KEY,
+    urls.map((url) => ({ url })),
+  );
+  await deleteSecret(SLOT_KEYS[1]);
+  await setJson(MIGRATED_KEY, true);
+}
+
+async function savedAddresses(): Promise<string[]> {
+  await migrate();
+  return ((await getJson(LIST_KEY, isList)) ?? []).slice(0, MAX_RELAYS).map((e) => e.url);
+}
+
+/** The relays as the settings hold them, in order, each with its address's token ('' when none). */
+export async function getRelayList(): Promise<RelayEntry[]> {
+  const urls = await savedAddresses();
+  return Promise.all(urls.map(async (url) => ({ url, token: (await getSecret(tokenKeyFor(url))) ?? '' })));
+}
+
+/** Why an entry of setRelayList was left out (Relays says so). */
+export type RelayDropped = 'this-server-twice' | 'no-address' | 'twice' | 'too-many';
+
+/**
+ * Save the relays, in order (at most two); returns why entries were left out.
+ *
+ * - An entry with neither address nor token is none. On the web, the first may have no address:
+ *   this server's relay (an empty token removes it). An address that is this server's relay is
+ *   kept as none, so the user's own address is never replaced by it.
+ * - An address may wait for its token (a hosts list named it): kept, with no token.
+ * - Tokens are written first, by address, then the list; those of addresses no longer listed go.
+ */
+export async function setRelayList(entries: readonly RelayEntry[]): Promise<RelayDropped[]> {
+  const before = await savedAddresses();
   const own = entries.some((e) => e.url.trim() !== '') ? await sameOriginRelay() : undefined;
   const kept: RelayEntry[] = [];
+  const dropped: RelayDropped[] = [];
   for (const e of entries) {
-    if (e.token === '' || kept.length === MAX_RELAYS) continue;
     const url = e.url.trim();
     const stored = own !== undefined && url.replace(/\/+$/, '') === own ? '' : url;
-    if (stored === '' && kept.length > 0) continue;
+    if (stored === '' && e.token === '') continue;
+    if (stored === '' && (Platform.OS !== 'web' || kept.length > 0)) {
+      dropped.push(Platform.OS !== 'web' ? 'no-address' : 'this-server-twice');
+      continue;
+    }
+    if (kept.some((k) => relayKeyOf(k.url) === relayKeyOf(stored))) {
+      dropped.push('twice');
+      continue;
+    }
+    if (kept.length === MAX_RELAYS) {
+      dropped.push('too-many');
+      continue;
+    }
     kept.push({ url: stored, token: e.token });
   }
-  await Promise.all([
-    setJson(
-      LIST_KEY,
-      kept.map((e) => ({ url: e.url })),
-    ),
-    // An older web app reads the first relay's address here.
-    setJson(URL_KEY, kept[0]?.url ?? ''),
-    ...Array.from({ length: MAX_RELAYS }, (_, i) => {
-      const e = kept[i];
-      return e ? setSecret(tokenKey(i), e.token) : deleteSecret(tokenKey(i));
-    }),
-  ]);
+  for (const e of kept) await (e.token ? setSecret(tokenKeyFor(e.url), e.token) : deleteSecret(tokenKeyFor(e.url)));
+  const keptKeys = new Set(kept.map((e) => tokenKeyFor(e.url)));
+  for (const url of before) if (!keptKeys.has(tokenKeyFor(url))) await deleteSecret(tokenKeyFor(url));
+  await setJson(
+    LIST_KEY,
+    kept.map((e) => ({ url: e.url })),
+  );
+  // An older web app (a rollback) reads the first relay here, address and token together.
+  const first = kept[0];
+  await setJson(URL_KEY, first?.url ?? '');
+  await (first?.token ? setSecret(SLOT_KEYS[0], first.token) : deleteSecret(SLOT_KEYS[0]));
+  return dropped;
 }
 
 /**
@@ -174,11 +263,6 @@ export async function getRelayUrlSetting(): Promise<string> {
   return (await getRelayList())[0]?.url ?? '';
 }
 
-/** The first relay's token as saved ('' when none). */
-export async function getRelayToken(): Promise<string> {
-  return (await getSecret(tokenKey(0))) ?? '';
-}
-
 /** The first relay that can be used: the web app's relay for hosts with a port (`/v1/ssh`). */
 export async function getRelaySettings(): Promise<RelaySettings | undefined> {
   return (await getRelayEndpoints())[0];
@@ -189,15 +273,19 @@ export async function getRelaySettings(): Promise<RelaySettings | undefined> {
  * "this server's relay"; an empty token (or undefined) removes the relays.
  */
 export async function setRelaySettings(s: Pick<RelaySettings, 'url' | 'token'> | undefined): Promise<void> {
-  await setRelayList(s ? [{ url: s.url, token: s.token }] : []);
+  await setRelayList(s && s.token !== '' ? [{ url: s.url, token: s.token }] : []);
 }
 
-/** Set the first relay's address only (a hosts list that names its relay): its token stays. */
+/**
+ * The first relay's address (a hosts list that names its relay). Another address than the first
+ * relay's takes its place with only the token saved for that address, if any: never the first
+ * relay's token, which belongs to another relay. Then it waits for one (Relays shows it).
+ */
 export async function setRelayUrl(url: string): Promise<void> {
   const [first, ...rest] = await getRelayList();
-  if (first && first.token !== '') await setRelayList([{ url, token: first.token }, ...rest]);
-  // No token yet: the address waits for one (Hosts & settings → Relays shows it).
-  else await Promise.all([setJson(LIST_KEY, [{ url: url.trim() }, ...rest.map((e) => ({ url: e.url }))]), setJson(URL_KEY, url.trim())]);
+  if (first && relayKeyOf(first.url) === relayKeyOf(url)) return;
+  const token = (await getSecret(tokenKeyFor(url))) ?? '';
+  await setRelayList([{ url, token }, ...rest.filter((r) => relayKeyOf(r.url) !== relayKeyOf(url))]);
 }
 
 /** Tests: ask the page's origin again. */

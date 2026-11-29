@@ -128,7 +128,10 @@ describe('the relay on the web app’s own origin', () => {
     expect(seen).toEqual([]);
   });
 
-  it('relay addresses: wss or https; ws and http on this machine only', () => {
+  it('relay addresses: wss or https; ws and http on this machine only (the web app)', () => {
+    // A phone takes no ws:// at all (Android blocks cleartext): relayHosts.test.tsx.
+    expect(relayUrlProblem('ws://localhost:8022')).toBe('phone-cleartext');
+    onTheWeb(PUBLIC);
     expect(relayUrlProblem('wss://relay.example.net')).toBeUndefined();
     expect(relayUrlProblem('https://relay.example.net/')).toBeUndefined();
     expect(relayUrlProblem('ws://localhost:8022')).toBeUndefined();
