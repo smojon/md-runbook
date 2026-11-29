@@ -525,6 +525,24 @@ describe('signing again and co-signing build only on a trusted signature (as the
       ['alice@example.net', true, true],
       ['alice@example.net', false, false],
     ]);
+    // A name trusted only through a pattern (*@example.net: alice's key): a teammate's own genuine
+    // signature under it is kept, not checked; a damaged one is still bad.
+    const viaPattern = withSignature(TEAM_RB, {
+      ...readSignature(teamSigned())!,
+      cosigners: [
+        { signer: 'carol@example.net', signed: '2026-11-28', signature: BOB_SIG },
+        { signer: 'carol2@example.net', signed: '2026-11-28', signature: DAMAGED_SIG },
+      ],
+    });
+    const pattern = team(ALICE.replace('alice@example.net', '*@example.net'));
+    const h = await cosignTrusted(viaPattern, pattern);
+    expect('signatures' in h && h.signatures.map((x) => [x.signer, x.verified, x.sound])).toEqual([
+      ['alice@example.net', true, true],
+      ['carol@example.net', false, true],
+      ['carol2@example.net', false, false],
+    ]);
+    const kept = await cosignRunbook(viaPattern, 'bob@example.net', mockKey!, pattern);
+    expect(kept.ok && readSignature(kept.text)!.cosigners?.map((x) => x.signer)).toEqual(['carol@example.net', 'bob@example.net']);
     const bobTrusted = withSignature(TEAM_RB, {
       ...readSignature(teamSigned())!,
       cosigners: [{ signer: 'bob@example.net', signed: '2026-11-28', signature: BOB_SIG }],

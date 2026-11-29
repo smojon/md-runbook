@@ -124,10 +124,14 @@ async function checkSignature(
 ): Promise<SignatureCheck> {
   const s = parseSshsig(signature);
   const now = trust.now ?? Date.now();
-  /** A key is trusted for this name: then only a signature by such a key counts, anything else is bad. */
-  const trustedName = trust.keys.some((k) => signerAllows(k, signer, SIGNATURE_NAMESPACE, now));
   /**
-   * Not verified here. Sound (kept when co-signing) only for a name no trusted key is for, and when
+   * A key is trusted for exactly this name (its line lists the name itself): then only that key's
+   * signature counts, another key's is bad. A name a line matches only by a pattern
+   * (`*@example.net`) may be a teammate signing with their own key, which a gate may count: kept.
+   */
+  const trustedName = trust.keys.some((k) => k.principals.includes(signer) && signerAllows(k, signer, SIGNATURE_NAMESPACE, now));
+  /**
+   * Not verified here. Sound (kept when co-signing) only for a name no key is trusted for by name, and when
    * it checks out by the key it names itself (an SSHSIG carries its key), or that key's type is one
    * this device lacks.
    */
