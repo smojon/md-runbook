@@ -25,6 +25,7 @@ import { RUN_SIGNATURE_NAMESPACE } from '@md-runbook/core/runReport';
 import { HardwareKey } from '../../modules/hardware-key';
 import { deleteSecret, getSecret, setSecret } from '../storage/secure';
 import { dropAppCert } from './appCert';
+import { disconnectAll } from './connections';
 import { createPasskey, forgetPasskey, loadPasskey, passkeysAvailable } from './passkey';
 import { type WebKeyBlocker, loadWebKey, makeWebKey, removeWebKey, webKeyBlocker, webKeysAvailable } from './webKey';
 import { loadSettings, outputSettings, setOutputSetting } from '../settings/store';
@@ -182,6 +183,8 @@ export async function replaceWithUnexportableKey(): Promise<AppKey> {
   // Made first: if the browser refuses, the current key stays.
   const pair = await makeWebKey();
   cached = undefined;
+  // Open shells logged in with the old key: they would keep it in memory.
+  await disconnectAll();
   await deleteSecret(KEY);
   await dropAppCert();
   cached = Promise.resolve({ pair, storage: 'browser-key' });
@@ -200,6 +203,8 @@ export async function setKeyNeedsUser(on: boolean): Promise<AppKey> {
     const pair = await createPasskey();
     setOutputSetting('keyNeedsUser', true);
     cached = undefined;
+    // Open shells logged in with the old key: they would keep it in memory.
+    await disconnectAll();
     await deleteSecret(KEY);
     await dropAppCert();
     if (webKeysAvailable()) await removeWebKey();
@@ -207,6 +212,7 @@ export async function setKeyNeedsUser(on: boolean): Promise<AppKey> {
     return cached;
   }
   setOutputSetting('keyNeedsUser', on);
+  await disconnectAll();
   await resetAppKey();
   return appKeyInfo();
 }

@@ -891,27 +891,29 @@ function RelaySection() {
           (e: unknown) => setForgot({ ok: false, why: e instanceof Error ? e.message : String(e) }),
         )
         .finally(() => {
-          // The fields show what is saved now: no relay (this server's, on the web, as a fresh start).
+          // The fields show what is saved now (none after a Forget that worked; what is left after one that stopped).
           touched.current = false;
-          loaded.current = [];
           typed.current = [];
           setSaved(false);
           setTokenProblems([]);
           setDropped([]);
-          setDrafts([{ url: own ?? '', token: '' }]);
+          void readSaved(() => true);
         });
     });
+  /** Show the saved relays in the fields (unless something was typed meanwhile). */
+  const readSaved = async (live: () => boolean): Promise<void> => {
+    const [list, here] = await Promise.all([getRelayList(), sameOriginRelay()]);
+    if (!live()) return;
+    setOwn(here);
+    if (touched.current) return;
+    // The address the user set wins; none set: this server's relay.
+    const shown = list.map((e, i) => ({ url: i === 0 && e.url === '' ? (here ?? '') : e.url, token: e.token }));
+    loaded.current = shown;
+    setDrafts(shown.length > 0 ? shown : [{ url: here ?? '', token: '' }]);
+  };
   useEffect(() => {
     let live = true;
-    void Promise.all([getRelayList(), sameOriginRelay()]).then(([list, here]) => {
-      if (!live) return;
-      setOwn(here);
-      if (touched.current) return;
-      // The address the user set wins; none set: this server's relay.
-      const shown = list.map((e, i) => ({ url: i === 0 && e.url === '' ? (here ?? '') : e.url, token: e.token }));
-      loaded.current = shown;
-      setDrafts(shown.length > 0 ? shown : [{ url: here ?? '', token: '' }]);
-    });
+    void readSaved(() => live);
     return () => {
       live = false;
     };

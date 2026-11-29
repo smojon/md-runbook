@@ -16,6 +16,21 @@ export async function getJson<T>(key: string, isValid: (v: unknown) => v is T): 
   }
 }
 
+/**
+ * As getJson, but a storage that can't be read throws (getJson says undefined, as for no value):
+ * for a list that must not be cached, or written back, from a failed read.
+ */
+export async function readJson<T>(key: string, isValid: (v: unknown) => v is T): Promise<T | undefined> {
+  const raw = await AsyncStorage.getItem(key);
+  if (raw === null) return undefined;
+  try {
+    const v: unknown = JSON.parse(raw);
+    return isValid(v) ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function setJson(key: string, value: unknown): Promise<void> {
   await AsyncStorage.setItem(key, JSON.stringify(value));
 }

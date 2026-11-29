@@ -12,14 +12,17 @@
 
 ### App: secrets after a reinstall
 
-- **A new install starts without secrets.** iOS keeps Keychain items through an uninstall.
-  - The first start of a new install deletes the relay tokens, secrets and SSH key it finds.
-  - An update keeps everything: the app deletes only when it has no data of its own.
+- **A reinstall on iPhone starts without secrets.** iOS keeps Keychain items through an
+  uninstall.
+  - The first start after a reinstall deletes the relay tokens, secrets and SSH key it finds.
+  - Only when 0.39 or later ran there before and the app has no data yet. An update keeps
+    everything.
   - The app keeps a list of the keys it writes, in secure storage, to find them all.
   - A stored secret is used only when its name is listed under Secrets.
 - **Forget relays and keys** under Hosts & settings → Relays, after a confirmation:
   - removes the relays, every relay token, and the hosts reached through a relay with their keys;
-  - throws away the app's SSH key and its certificate. The next use makes a new one.
+  - throws away the app's SSH key and its certificate. The next use makes a new one;
+  - closes open shells first. A new key from the Face ID switch does too.
 
 ## 0.38.0
 

@@ -6,7 +6,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { VAR_NAME_RE } from '@md-runbook/core/secrets';
-import { getJson, setJson } from '../storage/kv';
+import { readJson, setJson } from '../storage/kv';
 import { deleteSecret, getSecret, setSecret } from '../storage/secure';
 
 const NAMES_KEY = 'secrets.v1';
@@ -19,13 +19,27 @@ const emit = (): void => listeners.forEach((l) => l());
 
 let loaded: Promise<void> | undefined;
 
-/** Read the stored names (once); every change waits for it, so none overwrites names not read yet. */
-export function loadSecretNames(): Promise<void> {
-  loaded ??= getJson(NAMES_KEY, isNames).then((v) => {
-    names = [...new Set([...(v ?? []), ...names])].sort();
-    emit();
-  });
+/**
+ * Read the stored names (once it worked); every change waits for it, so none overwrites names not
+ * read yet. A failed read is not kept: it throws, and the next call reads again.
+ */
+function namesRead(): Promise<void> {
+  loaded ??= readJson(NAMES_KEY, isNames).then(
+    (v) => {
+      names = [...new Set([...(v ?? []), ...names])].sort();
+      emit();
+    },
+    (e: unknown) => {
+      loaded = undefined;
+      throw e;
+    },
+  );
   return loaded;
+}
+
+/** Read the stored names for the screens; a failed read leaves them as they are (tried again later). */
+export function loadSecretNames(): Promise<void> {
+  return namesRead().catch(() => undefined);
 }
 
 /**
@@ -41,7 +55,7 @@ export async function readSecret(name: string): Promise<string | undefined> {
 
 export async function storeSecret(name: string, value: string): Promise<void> {
   if (!VAR_NAME_RE.test(name)) throw new Error(`not a secret name: ${name}`);
-  await loadSecretNames();
+  await namesRead();
   await setSecret(keyOf(name), value);
   if (!names.includes(name)) {
     names = [...names, name].sort();
@@ -51,7 +65,7 @@ export async function storeSecret(name: string, value: string): Promise<void> {
 }
 
 export async function forgetSecret(name: string): Promise<void> {
-  await loadSecretNames();
+  await namesRead();
   await deleteSecret(keyOf(name));
   names = names.filter((n) => n !== name);
   emit();
@@ -60,7 +74,7 @@ export async function forgetSecret(name: string): Promise<void> {
 
 /** The secure-storage keys of the stored secrets (storage/freshInstall lists them). */
 export async function storedSecretKeys(): Promise<string[]> {
-  await loadSecretNames();
+  await namesRead();
   return names.map(keyOf);
 }
 

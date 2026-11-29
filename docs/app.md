@@ -215,12 +215,13 @@ The app never stores a password or reads a private key file.
   phone puts its own public key on the hosts.
 - **Import…** (or Scan a code) shows the list first, and leaves hosts with names you have alone.
   It trusts the sender's host keys only if you say so.
-- **A new install starts empty** (0.39). On iOS, the Keychain keeps its items through an
-  uninstall. So the first start of a new install deletes what it finds there:
+- **A reinstall starts empty** (iPhone, 0.39 on). The Keychain keeps its items through an
+  uninstall. So the first start after reinstalling deletes what it finds there:
   - relay tokens, stored secrets and other tokens;
   - the app's SSH key and its certificate.
 
-  An update keeps everything: the app only deletes when it has no data of its own yet.
+  It deletes only when 0.39 or later ran on the phone before, and the app has no data yet. An
+  update keeps everything. A reinstall straight from 0.38 keeps what 0.38 left.
 
 ## Trusting a server
 
