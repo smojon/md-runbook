@@ -18,7 +18,7 @@ jest.mock('../../modules/hardware-key', () => ({ HardwareKey: null }));
 jest.mock('../ssh/connections', () => {
   const disconnectAll = jest.fn(async () => undefined);
   // As connections.ts does it, through the mocked disconnectAll, so the test sees each close.
-  const withAllDisconnected = async <T,>(change: () => Promise<T>): Promise<T> => {
+  const withAllDisconnected = async <T>(change: () => Promise<T>): Promise<T> => {
     await disconnectAll();
     try {
       return await change();
