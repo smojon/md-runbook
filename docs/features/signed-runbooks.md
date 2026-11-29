@@ -88,10 +88,13 @@ Sign in VS Code or on the command line for that check.
   - The result lists the scopes and patterns signed.
   - The app keeps them only from a signature that checks out by its own key or by a key under
     [Trusted signers](../app.md#trusted-signers).
-  - In the app, a team library copy's signed name must also fit its library path. Its version
-    can't be older than one seen from the library.
-  - Elsewhere the app's card shows what it keeps, with **Sign as new**. Otherwise it says why,
-    and asks as on a first signing.
+  - In the app, a team library copy's signed name must also fit its library path. When the
+    library's own copy there checks out, it is the reference: same name, and not older.
+  - Its version can't be older than one seen from the library either.
+  - A block is tied to the file by that copy, by the path's own name (`ops/deploy` for
+    `ops/deploy.md`), or by a name seen at that path.
+  - Otherwise the app's card shows what it keeps, with **Sign as new**. A signature it can't use
+    is named with the reason, and it asks as on a first signing.
 - **Signing into a signed copy** (`--out signed/deploy.md`): that copy is the reference, when its
   signature verifies and it has the same name (or `--name` isn't given).
   - Its name, scopes and patterns are kept, and the version counts on from it. The result line

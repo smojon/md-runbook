@@ -511,10 +511,11 @@ export const isVerified = (s: SignatureState | undefined): s is Extract<Signatur
 /** The manifest of a signed, unchanged runbook's state. */
 export const manifestOf = (s: SignatureState | undefined): SignedManifest | undefined => (s && 'manifest' in s ? s.manifest : undefined);
 
-type CheckResult = { result: 'unknown' | 'invalid' } | { result: 'verified'; check: SignerCheck };
+/** `cantCheck`: a key is trusted for the name, but this device can't check its signature (verify.ts CannotCheck). */
+export type CheckResult = { result: 'unknown'; cantCheck?: true } | { result: 'invalid' } | { result: 'verified'; check: SignerCheck };
 
-/** One signature of the block against the keys. */
-async function checkOne(
+/** One signature of a block (signed as `name`) against the keys: also signing again and co-signing (signing/sign.ts). */
+export async function checkOne(
   name: string,
   signature: string,
   manifest: string,
@@ -537,25 +538,9 @@ async function checkOne(
     if ((await verifySshsig(signature, manifest, SIGNATURE_NAMESPACE, subtle)) !== true) return { result: 'invalid' };
   } catch (e) {
     // The key matched a trusted one: anything but "this device can't check it" is a bad signature.
-    return { result: e instanceof CannotCheck ? 'unknown' : 'invalid' };
+    return e instanceof CannotCheck ? { result: 'unknown', cantCheck: true } : { result: 'invalid' };
   }
   return { result: 'verified', check: { name, fingerprint: key.fingerprint, wildcard: !key.principals.includes(name) } };
-}
-
-/**
- * The signatures of `block` (its signer's and co-signers') that check out with `keys` for the
- * names they give: what signing again and co-signing build on (signing/sign.ts). Only the
- * manifest is checked, not the runbook's text: signing again follows a change.
- */
-export async function verifiedSignatures(
-  block: SignatureBlock,
-  keys: readonly AllowedSigner[],
-  subtle: SubtleCrypto | undefined = globalThis.crypto?.subtle,
-  now = Date.now(),
-): Promise<SignerCheck[]> {
-  const all = [{ signer: block.signer, signature: block.signature }, ...(block.cosigners ?? [])];
-  const results = await Promise.all(all.map((s) => checkOne(s.signer, s.signature, block.manifest, keys, subtle, now)));
-  return results.flatMap((r) => (r.result === 'verified' ? [r.check] : []));
 }
 
 /**

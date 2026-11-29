@@ -16,7 +16,7 @@ import type { KeyPair } from '@microsoft/dev-tunnels-ssh';
 import { isCodeMeta, parse, shellKindForLanguage } from '@md-runbook/core';
 import { parseCellOptions } from '@md-runbook/core/cellOptions';
 import { kubeContextRefText } from '@md-runbook/core/kubeContext';
-import { nameFitsPath } from '@md-runbook/core/library';
+import { nameFitsPath, nameOfPath } from '@md-runbook/core/library';
 import { findRefs } from '@md-runbook/core/secrets';
 import {
   Manifest,
@@ -25,7 +25,6 @@ import {
   SCOPE_RE,
   SIGNATURE_NAMESPACE,
   SignatureBlock,
-  allSignatures,
   buildManifest,
   cosignProblem,
   cosignable,
@@ -36,7 +35,7 @@ import {
   withSignature,
 } from '@md-runbook/core/signing';
 import { signSshsig } from '@md-runbook/ssh';
-import { AllowedSigner, verifiedSignatures } from './trust';
+import { AllowedSigner, SignerCheck, checkOne } from './trust';
 import { CannotCheck, parseSshsig, verifySshsig } from './verify';
 
 /** What an old signature block is checked with before signing again or co-signing builds on it. */
@@ -45,8 +44,13 @@ export interface SignTrust {
   ownKey?: Uint8Array;
   /** The keys the runbook is checked against (runbooks/library.ts runbookKeys: its library's, and those added by you). */
   keys: readonly AllowedSigner[];
-  /** A library copy: its path in the library, and the highest version of a signed name seen from it. */
-  library?: { path: string; seen(name: string): number | undefined };
+  /**
+   * A library copy: its path in the library; the highest version of a signed name seen from it at
+   * that path; and the library's own copy at that path when its signature checks out (`published`,
+   * as `md-runbook sign --out`: the reference, so the copy's block must have its name and can't be
+   * older).
+   */
+  library?: { path: string; seen(name: string): number | undefined; published?: { name: string; version: number } };
   /** Web Crypto (tests: undefined for none). */
   subtle?: SubtleCrypto | undefined;
   now?: number;
@@ -55,7 +59,8 @@ export interface SignTrust {
 /**
  * Why an old block isn't built on: its manifest can't be read; no signature of it checks out by
  * this app's key or a trusted one; this device can't check it; (a library copy) it is signed
- * under a name that doesn't fit the library path, or older than a version seen from the library.
+ * under a name that doesn't fit the library path (or isn't the library copy's), or it is older
+ * than the library's copy or a version seen from the library.
  */
 export type Untrusted =
   | { ok: false; why: 'damaged' | 'unverified' | 'cantCheck' }
@@ -63,11 +68,33 @@ export type Untrusted =
   | { ok: false; why: 'older'; version: number; seen: number };
 
 /**
- * A block that is built on: `by` is the trusted signer whose signature checked out (undefined:
- * this app's key); `tied`: known to be this runbook's (a library copy). Elsewhere nothing ties a
- * block to the file, so the card shows what is kept and offers to sign as new (as VS Code asks).
+ * One signature of the block (the signer's, then the co-signers'), as checked: by this app's key
+ * (`mine`), by a key trusted for its name (`check`, which says when the key may sign under any
+ * name its pattern matches), or neither (`cantCheck`: this device couldn't check it).
  */
-export type Trusted = { ok: true; block: SignatureBlock; manifest: Manifest; by: string | undefined; tied: boolean };
+export interface SignatureCheck {
+  signer: string;
+  verified: boolean;
+  mine: boolean;
+  check?: SignerCheck;
+  cantCheck: boolean;
+}
+
+/**
+ * A block that is built on: `by` is the trusted signer whose signature checked out (undefined:
+ * this app's key); `signatures` each signature's check; `tied`: known to be this runbook's (a
+ * library copy whose library has it, or signed under its path's own name or a name seen there).
+ * Otherwise nothing ties a block to the file, so the card shows what is kept and offers to sign
+ * as new (as VS Code asks).
+ */
+export type Trusted = {
+  ok: true;
+  block: SignatureBlock;
+  manifest: Manifest;
+  by: string | undefined;
+  signatures: SignatureCheck[];
+  tied: boolean;
+};
 
 export type BlockTrust = Trusted | Untrusted;
 
@@ -78,6 +105,29 @@ const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.leng
 
 /** Whether the runbook's text has a signature block (readable or not). */
 export const hasSignatureBlock = (text: string): boolean => readSignature(text) !== undefined || SIGNATURE_MARK.test(text);
+
+/** One signature of `manifest`: by this app's key, else by a key trusted for `signer`. */
+async function checkSignature(
+  signer: string,
+  signature: string,
+  manifest: string,
+  trust: SignTrust,
+  subtle: SubtleCrypto,
+): Promise<SignatureCheck> {
+  const s = parseSshsig(signature);
+  if (trust.ownKey && s && sameBytes(s.publicKey, trust.ownKey)) {
+    try {
+      const ok = await verifySshsig(signature, manifest, SIGNATURE_NAMESPACE, subtle);
+      return { signer, verified: ok, mine: ok, cantCheck: false };
+    } catch (e) {
+      return { signer, verified: false, mine: false, cantCheck: e instanceof CannotCheck };
+    }
+  }
+  const r = await checkOne(signer, signature, manifest, trust.keys, subtle, trust.now ?? Date.now());
+  return r.result === 'verified'
+    ? { signer, verified: true, mine: false, check: r.check, cantCheck: false }
+    : { signer, verified: false, mine: false, cantCheck: r.result === 'unknown' && r.cantCheck === true };
+}
 
 /** The old signature block's worth for signing again and co-signing (undefined: there is none). */
 export async function trustBlock(text: string, trust: SignTrust): Promise<BlockTrust | undefined> {
@@ -91,33 +141,33 @@ export async function trustBlock(text: string, trust: SignTrust): Promise<BlockT
   }
   const subtle = 'subtle' in trust ? trust.subtle : globalThis.crypto?.subtle;
   if (!subtle) return { ok: false, why: 'cantCheck' };
-  let mine = false;
-  let cantCheck = false;
-  if (trust.ownKey) {
-    for (const sig of allSignatures(block)) {
-      const s = parseSshsig(sig);
-      if (!s || !sameBytes(s.publicKey, trust.ownKey)) continue;
-      try {
-        if (await verifySshsig(sig, block.manifest, SIGNATURE_NAMESPACE, subtle)) {
-          mine = true;
-          break;
-        }
-      } catch (e) {
-        if (e instanceof CannotCheck) cantCheck = true;
-      }
-    }
-  }
-  let by: string | undefined;
-  if (!mine) {
-    const verified = await verifiedSignatures(block, trust.keys, subtle, trust.now ?? Date.now());
-    if (verified.length === 0) return { ok: false, why: cantCheck ? 'cantCheck' : 'unverified' };
-    by = verified[0]!.name;
-  }
+  const all = [{ signer: block.signer, signature: block.signature }, ...(block.cosigners ?? [])];
+  const signatures = await Promise.all(all.map((x) => checkSignature(x.signer, x.signature, block.manifest, trust, subtle)));
+  const good = signatures.filter((c) => c.verified);
+  if (good.length === 0) return { ok: false, why: signatures.some((c) => c.cantCheck) ? 'cantCheck' : 'unverified' };
+  const by = good.some((c) => c.mine) ? undefined : good[0]!.check!.name;
   const lib = trust.library;
-  if (lib && !nameFitsPath(manifest.name, lib.path)) return { ok: false, why: 'otherName', name: manifest.name, path: lib.path };
-  const seen = lib?.seen(manifest.name);
-  if (seen !== undefined && manifest.version < seen) return { ok: false, why: 'older', version: manifest.version, seen };
-  return { ok: true, block, manifest, by, tied: lib !== undefined };
+  if (!lib) return { ok: true, block, manifest, by, signatures, tied: false };
+  // A library copy (review of the app's signing, 2026-11-28): a name that is only the end of the
+  // path (`deploy` at staging/deploy.md) fits it, so a block pasted from deploy.md would pass.
+  const otherName = { ok: false, why: 'otherName', name: manifest.name, path: lib.path } as const;
+  if (!nameFitsPath(manifest.name, lib.path)) return otherName;
+  const ref = lib.published;
+  if (ref && manifest.name !== ref.name) return otherName;
+  const seen = Math.max(ref?.version ?? 0, lib.seen(manifest.name) ?? 0);
+  if (manifest.version < seen) return { ok: false, why: 'older', version: manifest.version, seen };
+  // Tied: the library's copy has this name, or it is the path's own name, or one seen at this path.
+  const tied = ref !== undefined || manifest.name.toLowerCase() === nameOfPath(lib.path) || lib.seen(manifest.name) !== undefined;
+  return { ok: true, block, manifest, by, signatures, tied };
+}
+
+/**
+ * The library's own copy of a runbook (its text) as a reference for its copies, when its signature
+ * checks out (`trust` without `library`): its signed name and version.
+ */
+export async function publishedRef(text: string, trust: SignTrust): Promise<{ name: string; version: number } | undefined> {
+  const t = await trustBlock(text, { ...trust, library: undefined });
+  return t?.ok ? { name: t.manifest.name, version: t.manifest.version } : undefined;
 }
 
 /** A `${param:}`, `${input:}` or `${out:}` a signed cell uses: servers check its value against a pattern. */
@@ -134,7 +184,7 @@ export interface SignPlan {
   kept?: { by: string | undefined; tied: boolean };
   /** The old block that is not built on, and why: this signing asks as a first one. */
   dropped?: Untrusted;
-  /** "Sign as new": a trusted old block left aside by the user. */
+  /** "Sign as new": the user left the old block aside (also one not built on: the plan stays the same). */
   asNew?: true;
   /** The default name: the file's name without `.md`. */
   name: string;
@@ -148,8 +198,9 @@ export interface SignPlan {
  */
 export function signPlan(text: string, fileName: string | undefined, trust?: BlockTrust, asNew = false): SignPlan {
   const previous = !asNew && trust?.ok ? trust.manifest : undefined;
-  const dropped: Untrusted | undefined =
-    asNew || trust?.ok ? undefined : (trust ?? (hasSignatureBlock(text) ? { ok: false, why: 'unverified' } : undefined));
+  const dropped: Untrusted | undefined = trust?.ok
+    ? undefined
+    : (trust ?? (hasSignatureBlock(text) ? { ok: false, why: 'unverified' } : undefined));
   const seen = new Map<string, PatternNeed['kind']>();
   for (const cell of parse(text).cells) {
     if (cell.kind !== 'code' || shellKindForLanguage(cell.languageId) !== 'bash') continue;
@@ -173,7 +224,7 @@ export function signPlan(text: string, fileName: string | undefined, trust?: Blo
   return {
     ...(previous && trust?.ok ? { previous, kept: { by: trust.by, tied: trust.tied } } : {}),
     ...(dropped ? { dropped } : {}),
-    ...(asNew && trust?.ok ? { asNew: true as const } : {}),
+    ...(asNew && hasSignatureBlock(text) ? { asNew: true as const } : {}),
     name: previous?.name ?? base,
     version: previous ? previous.version + 1 : 1,
     needs,
@@ -286,8 +337,11 @@ export type CosignCheck =
   | { why: 'untrusted'; refused: Untrusted }
   | { block: SignatureBlock; manifest: Manifest };
 
-/** A block that may be co-signed: checked by this app's key (`by` undefined) or a trusted signer's. */
-export type CosignReady = { block: SignatureBlock; manifest: Manifest; by: string | undefined };
+/**
+ * A block that may be co-signed: checked by this app's key (`by` undefined) or a trusted signer's;
+ * `signatures` each signature's check (the card names only those that checked out).
+ */
+export type CosignReady = { block: SignatureBlock; manifest: Manifest; by: string | undefined; signatures: SignatureCheck[] };
 
 export function cosignCheck(text: string): CosignCheck {
   const block = readSignature(text);
@@ -311,13 +365,15 @@ export async function cosignTrusted(
   const t = await trustBlock(text, trust);
   if (!t) return { why: 'unsigned' };
   if (!t.ok) return { why: 'untrusted', refused: t };
-  return { block: c.block, manifest: c.manifest, by: t.by };
+  return { block: c.block, manifest: c.manifest, by: t.by, signatures: t.signatures };
 }
 
 /**
  * The runbook with this signer's signature added to the manifest as it is (an earlier one of
- * theirs replaced), when its signature checks out (cosignTrusted). `reviewed`: the manifest the
- * reviewer was shown; another one is refused (re-signed meanwhile) rather than signed unseen.
+ * theirs replaced), when its signature checks out (cosignTrusted). Co-signatures that don't check
+ * out here are dropped: the block then names only signers the reviewer's app vouched for.
+ * `reviewed`: the manifest the reviewer was shown; another one is refused (re-signed meanwhile)
+ * rather than signed unseen.
  */
 export async function cosignRunbook(
   text: string,
@@ -332,7 +388,7 @@ export async function cosignRunbook(
   if (reviewed !== undefined && c.block.manifest !== reviewed) return { ok: false, errors: ['other'] };
   const signature = await signSshsig(key, c.block.manifest);
   const cosigners = [
-    ...(c.block.cosigners ?? []).filter((x) => x.signer !== signerLabel(signer)),
+    ...(c.block.cosigners ?? []).filter((x, i) => c.signatures[i + 1]?.verified === true && x.signer !== signerLabel(signer)),
     { signer, signed: today(now), signature },
   ];
   const block = { ...c.block, cosigners };

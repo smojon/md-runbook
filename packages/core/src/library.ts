@@ -28,7 +28,7 @@ export function libraryPathProblem(path: string): string | undefined {
 }
 
 /** The path without `.md`, each part made as a default signed name is made (signPlan). */
-const nameOfPath = (path: string): string =>
+export const nameOfPath = (path: string): string =>
   path
     .replace(/(\.runbook)?\.(md|markdown)$/i, '')
     .split('/')

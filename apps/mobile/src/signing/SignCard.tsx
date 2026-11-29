@@ -8,16 +8,17 @@
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import type { Manifest, SignatureBlock } from '@md-runbook/core/signing';
-import { SIGNER_NAME_RE, signerNames } from '@md-runbook/core/signing';
+import { SIGNER_NAME_RE } from '@md-runbook/core/signing';
 import { t } from '../i18n';
 import { setSignerName, useSignerName } from '../settings/store';
 import { mono, themedStyles, usePalette } from '../theme';
-import { SignInput, SignPlan, Untrusted, checkSignInput } from './sign';
+import { SignInput, SignPlan, SignatureCheck, Untrusted, checkSignInput } from './sign';
+import { shownName } from './trust';
 
-/** `by`: whose signature checked out (undefined: this app's key). */
+/** `signatures`: each signature's check (cosignTrusted); only those that checked out are named as signers. */
 export type SignRequest =
   | { kind: 'sign'; plan: SignPlan }
-  | { kind: 'cosign'; block: SignatureBlock; manifest: Manifest; by: string | undefined };
+  | { kind: 'cosign'; block: SignatureBlock; manifest: Manifest; signatures: SignatureCheck[] };
 
 /** Why an old signature isn't built on, in words. */
 export function untrustedText(u: Untrusted): string {
@@ -37,7 +38,11 @@ export function untrustedText(u: Untrusted): string {
 
 /** Can't co-sign, and why (with where to trust the signer, when that is what is missing). */
 export const cosignRefusedText = (u: Untrusted): string =>
-  u.why === 'unverified' ? `${t.cosignRefused(untrustedText(u))} ${t.cosignTrustHint}` : t.cosignRefused(untrustedText(u));
+  u.why === 'unverified' ? `${t.cosignRefused(untrustedText(u))} ${t.trustSignerHint}` : t.cosignRefused(untrustedText(u));
+
+/** A signature that checked out, as the co-sign card names it: this app's key, or the key's fingerprint when it may sign under other names. */
+const checkedName = (c: SignatureCheck): string =>
+  c.mine ? t.cosignByThisApp(shownName(c.signer)) : t.sigSigner(c.check!.name, c.check!.wildcard ? c.check!.fingerprint : undefined);
 
 export function SignCard({
   request,
@@ -128,8 +133,13 @@ export function SignCard({
           {plan.dropped ? (
             <View testID="sign-dropped">
               <Text style={styles.warning}>{t.signDropped(untrustedText(plan.dropped))}</Text>
+              {plan.dropped.why === 'unverified' ? <Text style={styles.hint}>{t.trustSignerHint}</Text> : null}
               <Text style={styles.hint}>{t.signDroppedHow}</Text>
             </View>
+          ) : plan.asNew ? (
+            <Text testID="sign-as-new-hint" style={styles.hint}>
+              {t.signDroppedHow}
+            </Text>
           ) : null}
           {plan.previous ? (
             <View testID="sign-kept" style={styles.field}>
@@ -183,11 +193,32 @@ export function SignCard({
         <>
           <Text style={styles.title}>{t.cosignTitle(request.manifest.name, request.manifest.version)}</Text>
           <Text testID="cosign-checked" style={styles.body}>
-            {request.by !== undefined ? t.cosignChecked(request.by) : t.cosignCheckedMine}
+            {t.cosignChecked(
+              request.signatures
+                .filter((c) => c.verified)
+                .map(checkedName)
+                .join(', '),
+            )}
           </Text>
+          {request.signatures.some((c) => !c.verified) ? (
+            <Text testID="cosign-unchecked" style={styles.warning}>
+              {t.cosignNotChecked(
+                request.signatures
+                  .filter((c) => !c.verified)
+                  .map((c) => shownName(c.signer))
+                  .join(', '),
+                request.signatures.slice(1).some((c) => !c.verified),
+              )}
+            </Text>
+          ) : null}
+          {request.signatures.some((c) => c.check?.wildcard) ? (
+            <Text testID="cosign-wildcard" style={styles.warning}>
+              {t.cosignWildcard}
+            </Text>
+          ) : null}
           {signedLines(request.manifest, 'cosign')}
           <Text testID="cosign-summary" style={[styles.body, styles.field]}>
-            {t.cosignBody(signerNames(request.block).join(', '), request.manifest.cells.length)}
+            {t.cosignBody(request.manifest.cells.length)}
           </Text>
           {request.manifest.cells.map((c) => (
             <Text key={c.n} style={styles.code} numberOfLines={3}>

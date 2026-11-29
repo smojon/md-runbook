@@ -7,7 +7,8 @@
  * other. Key types: ssh-ed25519,
  * ecdsa-sha2-nistp256/384/521, rsa-sha2-256/512 signatures of ssh-rsa keys, and security keys
  * and passkeys (sk-ssh-ed25519, sk-ecdsa-sha2-nistp256, webauthn-sk-ecdsa-sha2-nistp256: the
- * app's own passkey signatures). Anything else, or a runtime without Web Crypto, is "can't check".
+ * app's own passkey signatures). Anything else, a runtime without Web Crypto, or an error of the
+ * device's own Web Crypto (device()), is "can't check".
  */
 import { sha256Bytes } from '@md-runbook/core/sha256';
 import { Buffer } from 'buffer';
@@ -132,6 +133,36 @@ export const MIN_RSA_BITS = 2048;
 /** Why a signature can't be checked on this device (no Web Crypto, a key type or algorithm it lacks): "can't check", not "bad". */
 export class CannotCheck extends Error {}
 
+/**
+ * A Web Crypto call as this device runs it: an error of its own is "can't check", not a bad
+ * signature. Only DataError (key data it refuses) is the signature's. react-native-quick-crypto
+ * (iOS, Android) throws NotSupportedError for what it lacks, but plain errors from its native side
+ * and OperationError on a failure of its own; the key and signature lengths are checked before
+ * (check), so malformed input doesn't reach it.
+ */
+async function device<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (e) {
+    if (typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'DataError') throw e;
+    throw new CannotCheck(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Web Crypto with each call through device(). */
+const onDevice = (subtle: SubtleCrypto): Pick<SubtleCrypto, 'digest' | 'importKey' | 'verify'> => ({
+  digest: (a, d) => device(() => subtle.digest(a, d)),
+  importKey: ((...args: Parameters<SubtleCrypto['importKey']>) =>
+    device(() => (subtle.importKey as (...a: unknown[]) => Promise<CryptoKey>)(...args))) as SubtleCrypto['importKey'],
+  verify: (a, k, sig, data) => device(() => subtle.verify(a, k, sig, data)),
+});
+
+/** Ed25519: a 32-byte key, a 64-byte signature. */
+const ED25519_KEY = 32;
+const ED25519_SIG = 64;
+/** An uncompressed EC point (what OpenSSH writes): 0x04, then x and y. */
+const isPoint = (p: Uint8Array, size: number): boolean => p.length === 1 + 2 * size && p[0] === 4;
+
 /** `SHA-256`/`SHA-512` for the SSHSIG hash names md-runbook accepts. */
 export const sshsigHash = (name: string): 'SHA-256' | 'SHA-512' | undefined =>
   name === 'sha512' ? 'SHA-512' : name === 'sha256' ? 'SHA-256' : undefined;
@@ -162,24 +193,22 @@ export async function verifySshsig(
   if (!subtle) throw new CannotCheck('no Web Crypto');
   const hashName = sshsigHash(s.hashAlgorithm);
   if (!hashName) return false;
+  const crypto = onDevice(subtle);
   try {
-    const digest = new Uint8Array(await subtle.digest(hashName, own(new TextEncoder().encode(message))));
+    const digest = new Uint8Array(await crypto.digest(hashName, own(new TextEncoder().encode(message))));
     // What the key signed (PROTOCOL.sshsig): the preamble, then the namespace, reserved, hash name and hash.
     const signed = cat(MAGIC, str(s.namespace), str(s.reserved), str(s.hashAlgorithm), str(digest));
-    const result = await check(s, signed, subtle);
+    const result = await check(s, signed, crypto);
     return result === true;
   } catch (e) {
-    // Only a missing algorithm is "can't check"; a malformed key or signature is a bad signature.
+    // Only what this device can't do is "can't check" (device()); a malformed key or signature is a bad signature.
     if (e instanceof CannotCheck) throw e;
-    if (typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'NotSupportedError') {
-      throw new CannotCheck(e instanceof Error ? e.message : 'not supported');
-    }
     return false;
   }
 }
 
 /** The key's check of the signed data; throws on anything malformed (the caller makes that `false`). */
-async function check(s: Sshsig, signed: Uint8Array, subtle: SubtleCrypto): Promise<boolean> {
+async function check(s: Sshsig, signed: Uint8Array, subtle: Pick<SubtleCrypto, 'importKey' | 'verify'>): Promise<boolean> {
   const key = new Reader(s.publicKey);
   const keyType = key.text();
   const sig = new Reader(s.signature);
@@ -191,7 +220,7 @@ async function check(s: Sshsig, signed: Uint8Array, subtle: SubtleCrypto): Promi
     case 'ssh-ed25519': {
       if (sigType !== keyType) return false;
       const pk = key.bytes();
-      if (!end()) return false;
+      if (!end() || pk.length !== ED25519_KEY || sigData.length !== ED25519_SIG) return false;
       const k = await subtle.importKey('raw', own(pk), { name: 'Ed25519' }, false, ['verify']);
       return subtle.verify({ name: 'Ed25519' }, k, own(sigData), own(signed));
     }
@@ -203,7 +232,7 @@ async function check(s: Sshsig, signed: Uint8Array, subtle: SubtleCrypto): Promi
       const c = CURVES[curveName];
       if (!c || keyType !== `ecdsa-sha2-${curveName}`) return false;
       const point = key.bytes();
-      if (!end()) return false;
+      if (!end() || !isPoint(point, c.size)) return false;
       const k = await subtle.importKey('raw', own(point), { name: 'ECDSA', namedCurve: c.curve }, false, ['verify']);
       return subtle.verify({ name: 'ECDSA', hash: c.hash }, k, ecdsaRaw(sigData, c.size), own(signed));
     }
@@ -230,7 +259,7 @@ async function check(s: Sshsig, signed: Uint8Array, subtle: SubtleCrypto): Promi
       const application = key.bytes();
       const flags = sig.u8();
       const counter = sig.raw(4);
-      if (!end() || !(flags & FLAG_USER_PRESENT)) return false;
+      if (!end() || !(flags & FLAG_USER_PRESENT) || pk.length !== ED25519_KEY || sigData.length !== ED25519_SIG) return false;
       const k = await subtle.importKey('raw', own(pk), { name: 'Ed25519' }, false, ['verify']);
       const data = cat(sha256Bytes(application), new Uint8Array([flags]), counter, sha256Bytes(signed));
       return subtle.verify({ name: 'Ed25519' }, k, own(sigData), own(data));
@@ -241,7 +270,7 @@ async function check(s: Sshsig, signed: Uint8Array, subtle: SubtleCrypto): Promi
       const application = key.bytes();
       const flags = sig.u8();
       const counter = sig.raw(4);
-      if (!(flags & FLAG_USER_PRESENT)) return false;
+      if (!(flags & FLAG_USER_PRESENT) || !isPoint(point, 32)) return false;
       let data: Uint8Array;
       if (sigType === keyType) {
         if (!end()) return false;

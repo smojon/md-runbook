@@ -58,6 +58,7 @@ import {
   highestVersion,
   keysForLibrary,
   libraryRefOf,
+  libraryState,
   loadLibraryMemory,
   useLibrary,
   useLibraryCopyState,
@@ -155,6 +156,7 @@ import {
   cosignRunbook,
   cosignTrusted,
   planSigning,
+  publishedRef,
   samePlan,
   signRunbook,
   withSignedBlock,
@@ -1851,10 +1853,15 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
       // No key here (a web page without one): only trusted signers count.
     }
     const ref = libraryRefOf(runbook);
+    const trust: SignTrust = { ...(ownKey ? { ownKey } : {}), keys: keysForLibrary(ref?.base) };
+    if (!ref) return trust;
+    // The library's own copy at this path, when it is read and its signature checks out: the reference.
+    const lib = libraryState().library;
+    const entry = lib?.base === ref.base ? lib.entries.find((e) => e.path === ref.path) : undefined;
+    const published = entry?.text !== undefined ? await publishedRef(entry.text, trust) : undefined;
     return {
-      ...(ownKey ? { ownKey } : {}),
-      keys: keysForLibrary(ref?.base),
-      ...(ref ? { library: { path: ref.path, seen: (name: string) => highestVersion(ref.base, ref.path, name) } } : {}),
+      ...trust,
+      library: { path: ref.path, seen: (name: string) => highestVersion(ref.base, ref.path, name), ...(published ? { published } : {}) },
     };
   };
   const openSign = async (kind: 'sign' | 'cosign', asNew = false): Promise<void> => {
@@ -1867,7 +1874,7 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
       else {
         const c = await cosignTrusted(text, trust);
         if ('why' in c) return setNotice(cosignWhy(c, readSignature(text)?.signer));
-        setSigning({ request: { kind, block: c.block, manifest: c.manifest, by: c.by }, busy: false, errors: [] });
+        setSigning({ request: { kind, block: c.block, manifest: c.manifest, signatures: c.signatures }, busy: false, errors: [] });
       }
     } catch (e) {
       return setNotice(t.signFailed(e instanceof Error ? e.message : String(e)));
