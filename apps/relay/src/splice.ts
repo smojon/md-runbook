@@ -27,9 +27,12 @@ export function closeSoon(ws: WebSocket, code: number, reason?: string): void {
  * - `error`: WebSocket 1011, also after the queue.
  * - `cut`: at once, no close handshake (a peer that missed a ping won't answer one).
  * - `lifetime`, `shutdown`: 1000 or 1001, cut after CLOSE_GRACE_MS whatever is still queued.
+ * - `revoked`: 1008 (policy violation), the same way: a reload removed the session's token.
  * A TCP socket is destroyed in every case.
  */
-export type Ending = 'graceful' | 'error' | 'cut' | 'lifetime' | 'shutdown';
+export type Ending = 'graceful' | 'error' | 'cut' | 'lifetime' | 'shutdown' | 'revoked';
+/** How the relay itself ends a session. */
+export type Stop = 'lifetime' | 'shutdown' | 'revoked';
 
 export interface EndEvents {
   data(b: Buffer): void;
@@ -167,6 +170,7 @@ export function wsEnd(ws: WebSocket, labels: WsLabels, pingIntervalMs: number, s
       if (how === 'cut') ws.terminate();
       else if (how === 'lifetime') closeSoon(ws, 1000, 'session lifetime');
       else if (how === 'shutdown') closeSoon(ws, 1001);
+      else if (how === 'revoked') closeSoon(ws, 1008, 'token revoked');
       else if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(how === 'graceful' ? 1000 : 1011);
     },
     buffered: () => ws.bufferedAmount,
@@ -196,8 +200,8 @@ export function tcpEnd(tcp: Socket): End {
 }
 
 export interface Splice {
-  /** Ends the session: its lifetime is up, or the relay stops. */
-  stop(how: 'lifetime' | 'shutdown'): void;
+  /** Ends the session: its lifetime is up, the relay stops, or a reload removed its token. */
+  stop(how: Stop): void;
   /** Bytes queued towards both peers. */
   buffered(): number;
   /** Bytes read from both peers so far. */
@@ -216,13 +220,14 @@ export function splice(a: End, b: End, opts: { maxSessionMs: number; onEnd(why: 
   let up = 0;
   let down = 0;
   let over = false;
-  const done = (why: string, cause: End | undefined, kind: 'closed' | 'failed' | 'cut' | 'lifetime' | 'shutdown'): void => {
+  const done = (why: string, cause: End | undefined, kind: 'closed' | 'failed' | 'cut' | Stop): void => {
     if (over) return;
     over = true;
     clearTimeout(lifetime);
-    if (kind === 'lifetime' || kind === 'shutdown' || cause === undefined) {
-      a.end(kind === 'shutdown' ? 'shutdown' : 'lifetime');
-      b.end(kind === 'shutdown' ? 'shutdown' : 'lifetime');
+    if (kind === 'lifetime' || kind === 'shutdown' || kind === 'revoked' || cause === undefined) {
+      const how = kind === 'shutdown' || kind === 'revoked' ? kind : 'lifetime';
+      a.end(how);
+      b.end(how);
     } else {
       const other = cause === a ? b : a;
       cause.end(kind === 'cut' ? 'cut' : kind === 'closed' ? 'graceful' : 'error');
@@ -250,7 +255,7 @@ export function splice(a: End, b: End, opts: { maxSessionMs: number; onEnd(why: 
   a.start(events(a, flow(a, b, (n) => (up += n))));
 
   return {
-    stop: (how) => done(how === 'lifetime' ? 'session lifetime' : 'relay stopping', undefined, how),
+    stop: (how) => done({ lifetime: 'session lifetime', shutdown: 'relay stopping', revoked: 'token revoked' }[how], undefined, how),
     buffered: () => a.buffered() + b.buffered(),
     moved: () => up + down,
   };

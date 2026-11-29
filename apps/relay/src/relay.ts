@@ -18,6 +18,9 @@
  * Not an open proxy: allowlisted targets only, a token, an origin list, caps on connections
  * (overall and per client), and clients that fail the token check too often are refused for a while.
  * A session ends after a maximum lifetime. Logs name the token a session used by a short hash.
+ *
+ * Tokens reload without a restart (`reload`, on SIGHUP in main.ts): connections whose token no
+ * longer allows them close, the rest stay. Limits and targets stay as at start.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { IncomingMessage, Server, createServer } from 'node:http';
@@ -25,7 +28,7 @@ import { BlockList, LookupFunction, connect, isIP } from 'node:net';
 import { lookup as dnsLookup } from 'node:dns';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
-import { NAME, RelayConfig } from './config';
+import { NAME, RelayConfig, SourceRange } from './config';
 import { Splice, WsLabels, closeSoon, splice, stallLimit, tcpEnd, wsEnd } from './splice';
 
 export const PROTOCOL = 1;
@@ -104,6 +107,12 @@ export interface Relay {
   moved(): number;
   /** Client addresses (or IPv6 /64s) with failed token checks remembered now. */
   failureClients(): number;
+  /**
+   * Takes the tokens of `load()`'s config (tokens, clients, connectors, v1Names), all or none,
+   * and closes the connections they no longer allow. A throw or an invalid set keeps the old
+   * tokens and logs `reload-failed`. Returns the config taken, or undefined.
+   */
+  reload(load: () => RelayConfig): RelayConfig | undefined;
   /** Stop accepting, close every connection. */
   close(): Promise<void>;
 }
@@ -159,6 +168,8 @@ export function clientKey(address: string): string {
  */
 interface TokenEntry {
   digest: Buffer;
+  /** The digest in hex: the token's key in the caps and across reloads. */
+  key: string;
   /** Its name in the log (tokenName). */
   name: string;
   kind: 'v1' | 'client' | 'connector';
@@ -168,6 +179,36 @@ interface TokenEntry {
   connector?: string;
   /** A connector's source ranges; undefined: any. */
   sources?: BlockList;
+  /** What it allows, as text: a reload keeps an entry whose key and rules stay the same. */
+  rules: string;
+}
+
+/** The token entries of a config. Throws on a token in two places (loadConfig refuses it too). */
+function tokenEntries(config: RelayConfig): TokenEntry[] {
+  const entry = (token: string, e: Pick<TokenEntry, 'kind' | 'names' | 'connector'>, ranges: readonly SourceRange[] = []): TokenEntry => {
+    let sources: BlockList | undefined;
+    if (ranges.length > 0) {
+      sources = new BlockList();
+      for (const r of ranges) sources.addSubnet(r.address, r.prefix, r.family);
+    }
+    const d = digest(token);
+    const rules = JSON.stringify([e.kind, e.names, e.connector ?? '', ranges.map((r) => `${r.address}/${r.prefix}`)]);
+    return { digest: d, key: d.toString('hex'), name: tokenName(token), ...e, sources, rules };
+  };
+  const entries: TokenEntry[] = [
+    // In pairing mode a v1 (web app) token reaches only the names of RELAY_V1_NAMES: none unless
+    // listed (threat-model review of option B, L3).
+    ...config.tokens.map((t) => entry(t, { kind: 'v1', names: config.v1Names ?? [] })),
+    ...(config.clients ?? []).map((c) => entry(c.token, { kind: 'client', names: c.names })),
+    ...(config.connectors ?? []).map((c) => entry(c.token, { kind: 'connector', names: [], connector: c.name }, c.sources)),
+  ];
+  // loadConfig refuses this already; a config built elsewhere must not get round it.
+  const kindOf = new Map<string, string>();
+  for (const e of entries) {
+    if (kindOf.has(e.key) && (e.kind !== 'v1' || kindOf.get(e.key) !== 'v1')) throw new Error('A relay token appears twice: give each its own');
+    kindOf.set(e.key, e.kind);
+  }
+  return entries;
 }
 
 /** A connector's control socket. */
@@ -180,6 +221,8 @@ interface Connector {
   waiting: Set<Pending>;
   /** Closes it at relay shutdown. */
   shutdown(): void;
+  /** Closes it with 1008: a reload removed its token. */
+  revoke(): void;
   /** Pings it now; no pong within PROBE_SHARE of the accept timeout drops it. */
   probe(): void;
 }
@@ -191,6 +234,8 @@ interface Pending {
   client: string;
   key: string;
   token: string;
+  /** The client's token. */
+  entry: TokenEntry;
   req: IncomingMessage;
   socket: Duplex;
   head: Buffer;
@@ -201,6 +246,16 @@ interface Pending {
   probe?: NodeJS.Timeout;
   /** Takes the relay's listeners off the held socket. */
   detach(): void;
+}
+
+/** An open session, as a reload checks it. */
+interface Live {
+  /** The client's token. */
+  entry: TokenEntry;
+  /** Pairing mode: the name, the connector's token and its address. */
+  name?: string;
+  connector?: TokenEntry;
+  address?: string;
 }
 
 /** RFC 7230 token characters, as in a subprotocol name. */
@@ -263,27 +318,9 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
   const stallMs = config.stallMs ?? stallLimit(config.pingIntervalMs);
   const pingSeconds = Math.max(1, Math.round(config.pingIntervalMs / 1000));
 
-  const entries: TokenEntry[] = [
-    // In pairing mode a v1 (web app) token reaches only the names of RELAY_V1_NAMES: none unless
-    // listed (threat-model review of option B, L3).
-    ...config.tokens.map((t) => ({ digest: digest(t), name: tokenName(t), kind: 'v1' as const, names: config.v1Names ?? [] })),
-    ...(config.clients ?? []).map((c) => ({ digest: digest(c.token), name: tokenName(c.token), kind: 'client' as const, names: c.names })),
-    ...(config.connectors ?? []).map((c) => {
-      let sources: BlockList | undefined;
-      if (c.sources.length > 0) {
-        sources = new BlockList();
-        for (const r of c.sources) sources.addSubnet(r.address, r.prefix, r.family);
-      }
-      return { digest: digest(c.token), name: tokenName(c.token), kind: 'connector' as const, names: [], connector: c.name, sources };
-    }),
-  ];
-  // loadConfig refuses this already; a config built elsewhere must not get round it.
-  const kindOf = new Map<string, string>();
-  for (const e of entries) {
-    const hex = e.digest.toString('hex');
-    if (kindOf.has(hex) && (e.kind !== 'v1' || kindOf.get(hex) !== 'v1')) throw new Error('A relay token appears twice: give each its own');
-    kindOf.set(hex, e.kind);
-  }
+  const maxPerToken = config.maxPerToken ?? config.maxConnections;
+  // Replaced whole by a reload, never changed in place: a check reads one set of tokens.
+  let entries: readonly TokenEntry[] = tokenEntries(config);
   /** The entry of the token that matches, or undefined. */
   const tokenOk = (given: string): TokenEntry | undefined => {
     const d = digest(given);
@@ -292,6 +329,9 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     for (const e of entries) if (timingSafeEqual(d, e.digest)) match = e;
     return match;
   };
+  /** Whether a token entry lets a client in at `/v1/connect?name=` (a name) or `/v1/ssh` (none). */
+  const clientAllowed = (e: TokenEntry, name: string | undefined): boolean =>
+    name === undefined ? e.kind === 'v1' : (e.kind === 'v1' || e.kind === 'client') && (e.names.includes('*') || e.names.includes(name));
   /** 'listed': the host is named in the targets; 'any': only `*:port` allows it (public addresses only). */
   const targetOk = (target: string): 'listed' | 'any' | undefined => {
     const at = target.lastIndexOf(':');
@@ -353,10 +393,14 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
   sweep.unref();
 
   // Client sessions: open ones (both modes) and, in pairing mode, held upgrades. The caps count both.
-  const sessions = new Set<Splice>();
+  // Each session with what a reload checks: the client's token and name (none on /v1/ssh), and
+  // in pairing mode the connector's token and address.
+  const sessions = new Map<Splice, Live>();
   const pending = new Map<string, Pending>();
   const perClient = new Map<string, number>();
   const perName = new Map<string, number>();
+  // Client sessions per token key (TokenEntry.key), from every address: RELAY_MAX_PER_TOKEN.
+  const perToken = new Map<string, number>();
   const inUse = (): number => sessions.size + pending.size;
   const add = (map: Map<string, number>, key: string, by: number): void => {
     const n = (map.get(key) ?? 0) + by;
@@ -365,6 +409,8 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
   };
   // Live control sockets per name, oldest first (new sessions go to the oldest).
   const connectors = new Map<string, Connector[]>();
+  // Connectors a reload is closing: none of them takes a session handed over.
+  const revoking = new WeakSet<Connector>();
   // Session ids that ended unpaired, by the token that may still ask for them (answered 410).
   const ended = new Map<string, { entry: TokenEntry; at: number }>();
   const remember = (id: string, entry: TokenEntry): void => {
@@ -517,13 +563,15 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     if (allowed === 'any' && isIP(literal) && isInternal(literal)) return refuse(403, `target ${target} (internal address)`, { token });
     if (inUse() >= config.maxConnections) return refuse(429, 'relay full', { token });
     if ((perClient.get(key) ?? 0) >= config.maxPerClient) return refuse(429, 'client limit', { token });
+    if ((perToken.get(entry.key) ?? 0) >= maxPerToken) return refuse(429, 'token limit', { token });
     // ws puts its own 'error' listener on the socket from here on.
     socket.removeListener('error', destroySocket);
     const ws = upgradeNow(wss, req, socket, head);
-    if (ws) pipe(ws, client, key, token, target, allowed === 'any');
+    if (ws) pipe(ws, client, key, entry, target, allowed === 'any');
   });
 
-  function pipe(ws: WebSocket, client: string, key: string, token: string, target: string, publicOnly: boolean): void {
+  function pipe(ws: WebSocket, client: string, key: string, entry: TokenEntry, target: string, publicOnly: boolean): void {
+    const token = entry.name;
     const at = target.lastIndexOf(':');
     const host = target.slice(0, at).replace(/^\[(.*)\]$/, '$1');
     const started = Date.now();
@@ -536,15 +584,17 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       });
     const tcp = connect({ host, port: Number(target.slice(at + 1)), timeout: config.connectTimeoutMs, ...(publicOnly ? { lookup } : {}) });
     add(perClient, key, 1);
+    add(perToken, entry.key, 1);
     const session = splice(wsEnd(ws, CLIENT_LABELS, config.pingIntervalMs, stallMs), tcpEnd(tcp), {
       maxSessionMs: config.maxSessionMs,
       onEnd: (why, up, down) => {
         sessions.delete(session);
         add(perClient, key, -1);
+        add(perToken, entry.key, -1);
         log({ event: 'close', client, token, target, why, up, down, ms: Date.now() - started, open: sessions.size });
       },
     });
-    sessions.add(session);
+    sessions.set(session, { entry });
     log({ event: 'open', client, token, target, open: sessions.size });
   }
 
@@ -561,6 +611,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     if (inUse() >= config.maxConnections) return refuse(429, 'relay full', { token, name });
     if ((perClient.get(key) ?? 0) >= config.maxPerClient) return refuse(429, 'client limit', { token, name });
     if ((perName.get(name) ?? 0) >= maxPerName) return refuse(429, 'name limit', { token, name });
+    if ((perToken.get(entry.key) ?? 0) >= maxPerToken) return refuse(429, 'token limit', { token, name });
     const connector = connectors.get(name)?.find((c) => c.ws.readyState === WebSocket.OPEN);
     if (!connector) return refuse(503, 'no connector', { token, name }, { [REASON_HEADER]: 'no-connector' });
 
@@ -578,6 +629,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       client,
       key,
       token,
+      entry,
       req,
       socket,
       head,
@@ -599,6 +651,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     connector.waiting.add(p);
     add(perClient, key, 1);
     add(perName, name, 1);
+    add(perToken, entry.key, 1);
     p.timer = setTimeout(() => fail(p, 504, 'accept timeout'), acceptTimeoutMs);
     p.timer.unref();
     p.probe = setTimeout(() => pending.has(p.id) && p.connector.probe(), acceptTimeoutMs * PROBE_SHARE);
@@ -614,7 +667,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
    */
   const handOver = (p: Pending, gone: Connector): boolean => {
     if (!pending.has(p.id) || Date.now() - p.created >= acceptTimeoutMs) return false;
-    const next = connectors.get(p.name)?.find((c) => c !== gone && c.ws.readyState === WebSocket.OPEN);
+    const next = connectors.get(p.name)?.find((c) => c !== gone && c.ws.readyState === WebSocket.OPEN && !revoking.has(c));
     if (!next) return false;
     const silent = p.connector;
     silent.waiting.delete(p);
@@ -635,6 +688,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     if (release) {
       add(perClient, p.key, -1);
       add(perName, p.name, -1);
+      add(perToken, p.entry.key, -1);
       remember(p.id, p.connector.entry);
     }
   };
@@ -683,6 +737,7 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       address,
       waiting: new Set(),
       shutdown: () => gone('relay stopping', () => closeSoon(ws, 1001)),
+      revoke: () => gone('token revoked', () => closeSoon(ws, 1008, 'token revoked')),
       probe: () => {
         if (probing || down) return;
         probing = true;
@@ -751,14 +806,16 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     const p = pending.get(id);
     // Bound to the token of the control socket the session went to: another token, even of the
     // same name, gets 404 and the id stays usable.
-    if (!p || p.connector.entry !== entry) {
-      if (!p && ended.get(id)?.entry === entry) return refuse(410, 'client left', { token, session: short(id) });
+    // By key: a reload may replace an entry by one of the same token.
+    if (!p || p.connector.entry.key !== entry.key) {
+      if (!p && ended.get(id)?.entry.key === entry.key) return refuse(410, 'client left', { token, session: short(id) });
       return refuse(404, 'session', { token });
     }
     unhold(p, false);
     const release = (): void => {
       add(perClient, p.key, -1);
       add(perName, p.name, -1);
+      add(perToken, p.entry.key, -1);
     };
     const client = p.socket;
     if (client.destroyed || !client.readable || !client.writable) {
@@ -784,10 +841,10 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
       log({ event: 'left', mode: 'pair', client: p.client, token: p.token, name: p.name, session: short(p.id), ms: Date.now() - p.created });
       return;
     }
-    pair(cws, dws, p, address);
+    pair(cws, dws, p, entry, address);
   }
 
-  function pair(cws: WebSocket, dws: WebSocket, p: Pending, connector: string): void {
+  function pair(cws: WebSocket, dws: WebSocket, p: Pending, connectorEntry: TokenEntry, connector: string): void {
     const started = Date.now();
     const at = { client: p.client, token: p.token, name: p.name, session: short(p.id), connector };
     const session = splice(wsEnd(cws, CLIENT_LABELS, config.pingIntervalMs, stallMs), wsEnd(dws, CONNECTOR_LABELS, config.pingIntervalMs, stallMs), {
@@ -796,11 +853,92 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
         sessions.delete(session);
         add(perClient, p.key, -1);
         add(perName, p.name, -1);
+        add(perToken, p.entry.key, -1);
         log({ event: 'close', mode: 'pair', ...at, why, up, down, ms: Date.now() - started, open: sessions.size });
       },
     });
-    sessions.add(session);
+    sessions.set(session, { entry: p.entry, name: p.name, connector: connectorEntry, address: connector });
     log({ event: 'open', mode: 'pair', ...at, wait: started - p.created, open: sessions.size });
+  }
+
+  let stopped = false;
+  /**
+   * Swaps in the tokens of `load()` and closes what they no longer allow. All of it runs at once,
+   * between two events: a handshake is checked against the old tokens or the new, never a mix.
+   * A held client was checked against the old ones, so it is checked again here.
+   */
+  function reload(load: () => RelayConfig): RelayConfig | undefined {
+    let next: RelayConfig;
+    let fresh: TokenEntry[];
+    try {
+      if (stopped) throw new Error('the relay is stopping');
+      next = load();
+      // The endpoints are set at start. loadConfig can't flip this (the file variables stay), a
+      // config built elsewhere could.
+      if ((next.connectors ?? []).length > 0 !== pairing) throw new Error('a reload cannot turn pairing mode on or off: restart the relay');
+      fresh = tokenEntries(next);
+    } catch (e) {
+      // loadConfig's messages never hold a token (config.ts, shown).
+      log({ event: 'reload-failed', why: e instanceof Error ? e.message : String(e), tokens: new Set(entries.map((x) => x.key)).size });
+      return undefined;
+    }
+    // An unchanged token keeps its entry; a changed one gets a new entry, under the same key.
+    const before = new Map(entries.map((e) => [e.key, e]));
+    const kept = fresh.map((e) => {
+      const old = before.get(e.key);
+      return old !== undefined && old.rules === e.rules ? old : e;
+    });
+    const now = new Map(kept.map((e) => [e.key, e]));
+    const added = [...now.keys()].filter((k) => !before.has(k)).length;
+    const removed = [...before.keys()].filter((k) => !now.has(k)).length;
+    const changed = [...now.values()].filter((e) => before.has(e.key) && before.get(e.key) !== e).length;
+    entries = kept;
+
+    // What each connection would need now; a connection still allowed takes the new entry.
+    const asClient = (e: TokenEntry, name: string | undefined): TokenEntry | undefined => {
+      const n = now.get(e.key);
+      return n !== undefined && clientAllowed(n, name) ? n : undefined;
+    };
+    const asConnector = (e: TokenEntry, name: string, address: string): TokenEntry | undefined => {
+      const n = now.get(e.key);
+      return n !== undefined && n.kind === 'connector' && n.connector === name && sourceOk(n, address) ? n : undefined;
+    };
+    let closed = 0;
+    // Held clients first: they must not be handed to another connector below.
+    for (const p of [...pending.values()]) {
+      const n = asClient(p.entry, p.name);
+      if (n) p.entry = n;
+      else {
+        fail(p, 401, 'token revoked');
+        closed++;
+      }
+    }
+    for (const [session, live] of [...sessions]) {
+      const n = asClient(live.entry, live.name);
+      const c = live.connector && asConnector(live.connector, live.name ?? '', live.address ?? '');
+      if (n && (live.connector === undefined || c)) {
+        live.entry = n;
+        if (c) live.connector = c;
+      } else {
+        session.stop('revoked');
+        closed++;
+      }
+    }
+    // All marked first: a waiting session goes only to a connector that stays.
+    const doomed: Connector[] = [];
+    for (const list of connectors.values())
+      for (const c of list) {
+        const n = asConnector(c.entry, c.name, c.address);
+        if (n) c.entry = n;
+        else {
+          doomed.push(c);
+          revoking.add(c);
+        }
+      }
+    for (const c of doomed) c.revoke();
+    closed += doomed.length;
+    log({ event: 'reload', tokens: now.size, added, removed, changed, closed });
+    return next;
   }
 
   return {
@@ -808,13 +946,15 @@ export function createRelay(config: RelayConfig, version: string, log: (e: LogEv
     open: () => sessions.size,
     waiting: () => pending.size,
     connectors: () => [...connectors.values()].reduce((n, l) => n + l.length, 0),
-    buffered: () => [...sessions].reduce((n, s) => n + s.buffered(), 0),
-    moved: () => [...sessions].reduce((n, s) => n + s.moved(), 0),
+    buffered: () => [...sessions.keys()].reduce((n, s) => n + s.buffered(), 0),
+    moved: () => [...sessions.keys()].reduce((n, s) => n + s.moved(), 0),
     failureClients: () => failures.size,
+    reload,
     close: () =>
       new Promise<void>((resolve) => {
+        stopped = true;
         clearInterval(sweep);
-        for (const session of sessions) session.stop('shutdown');
+        for (const session of [...sessions.keys()]) session.stop('shutdown');
         for (const p of [...pending.values()]) fail(p, 503, 'relay stopping', 'stopping');
         for (const list of [...connectors.values()]) for (const c of list) c.shutdown();
         wss.close();

@@ -25,6 +25,10 @@ The phone apps connect to SSH servers directly, without a relay. An ops host tha
 - **Origins.** With `RELAY_ORIGINS` set, only pages from those origins may connect.
 - **Limits.** Connections are capped in total and per client address. An address that fails the
   token check 10 times in 10 minutes is refused for the rest of that window.
+  - With several tokens, set `RELAY_MAX_PER_TOKEN` too. One leaked token then can't take every
+    connection.
+  - `RELAY_MAX_PER_TOKEN` is `RELAY_MAX_CONNECTIONS` by default: a team sharing the relay's only
+    token loses nothing.
   - An IPv6 address counts by its /64, so a client can't change address to get round the limits.
   - A whole /64 is then one client, as an office behind one IPv4 address is. A shared network
     may need a higher `RELAY_MAX_PER_CLIENT`.
@@ -170,6 +174,10 @@ Make a connector token with `printf 'mdrbc-%s\n' "$(openssl rand -hex 32)"`.
 - `RELAY_MAX_CONNECTIONS` and `RELAY_MAX_PER_CLIENT` count client sessions of both modes.
   A client waiting for its connector counts too.
 - `RELAY_MAX_PER_NAME` caps the client sessions of one name.
+- `RELAY_MAX_PER_TOKEN` caps the client sessions of one token, from every address. Waiting ones
+  count too.
+- Connector tokens need no cap of their own: `RELAY_MAX_CONNECTORS_PER_NAME` bounds their control
+  sockets. Their data sockets belong to client sessions.
 - `RELAY_MAX_CONNECTORS_PER_NAME` caps the connectors of one name: 2 by default, for a rollout.
 - New sessions go to the oldest connector of a name. A second one logs `connector-duplicate`.
 - A connector that leaves a session unanswered for 3 s is pinged, and dropped without a pong.
@@ -182,6 +190,7 @@ A client waits at most 10 s for the connector. It gets an HTTP answer before any
 
 | Status | Meaning |
 |---|---|
+| 401 | A [reload](#reload-tokens) removed the client's token while it waited. |
 | 503 | No connector for that name, or it refused the session (busy, no sshd), or it went away. The `x-md-runbook-reason` header says which in one word. |
 | 504 | The connector didn't answer within 10 s. |
 
@@ -209,7 +218,7 @@ secrets:
 ```
 
 The relay runs as user `node`: each file must be readable by it. To revoke a token, remove its
-line and restart the relay.
+line and [reload the tokens](#reload-tokens).
 
 ### Logs in pairing mode
 
@@ -231,6 +240,39 @@ refused.
 - `open` and `close` gain `"mode":"pair"`, the name, the session and the connector's address.
 - The session is the first 8 characters of its id. The relay never logs a token or a whole id.
 
+## Reload tokens
+
+On `SIGHUP` the relay reads its token files again, without a restart:
+
+- It reads `RELAY_TOKEN_FILE`, `RELAY_CONNECTORS_FILE` and `RELAY_CLIENTS_FILE`.
+- Only tokens and the names they reach reload. Limits, targets, origins and the other settings
+  stay as at start.
+- Environment variables can't change in a running process: `RELAY_TOKEN`, `RELAY_TOKENS` and
+  `RELAY_V1_NAMES` stay too.
+- The same rules apply as at start. On any error the relay keeps all its old tokens.
+  It logs `reload-failed` with the reason.
+- A valid set replaces the old one at once. What it no longer allows closes, with code 1008:
+  - sessions of a removed token, or of one that no longer reaches that name;
+  - connectors whose token went, or no longer fits their name or address;
+  - a client waiting for its connector gets 401.
+- Unchanged tokens keep their connections.
+- The log line `reload` gives counts: `tokens`, `added`, `removed`, `changed` and `closed`.
+- A reload can't turn pairing mode on or off: restart for that.
+
+Send the signal:
+
+```sh
+docker kill -s HUP relay                 # or: docker compose kill -s HUP relay
+kill -HUP "$(pgrep -f dist/src/main.js)" # without Docker
+```
+
+- Docker Compose mounts each secret file as one file. Write it in place (`cat new.txt > relay-clients.txt`).
+  An editor that saves a new file leaves the container with the old one.
+- Kubernetes updates a mounted Secret's files after a while, but doesn't tell the relay.
+  - Something must still send the signal to each pod, for example `kubectl exec POD -- kill -HUP 1`.
+  - A Secret mounted with `subPath` is never updated.
+- Windows has no `SIGHUP`: restart the relay there.
+
 ## Settings
 
 | Variable | Default | Meaning |
@@ -250,6 +292,7 @@ refused.
 | `RELAY_PORT` | `8022` | Port to listen on, 0 to 65535. 0: a port the system picks. |
 | `RELAY_MAX_CONNECTIONS` | `50` | Open connections in total, 1 or more. |
 | `RELAY_MAX_PER_CLIENT` | `8` | Open connections per client address (IPv6: per /64), 1 or more. |
+| `RELAY_MAX_PER_TOKEN` | `RELAY_MAX_CONNECTIONS` | Open connections per client token, from every address, waiting ones included, 1 or more. Set it lower with several tokens. Refused: 429. |
 | `RELAY_MAX_FAILURES` | `10` | Failed token checks per client address per window, 1 or more. |
 | `RELAY_FAIL_WINDOW_SECONDS` | `600` | The window for failed token checks, 0 or more. 0: failed checks are not counted. |
 | `RELAY_TRUST_PROXY` | off | `1`: the client address is the last `X-Forwarded-For` entry. Only behind your own proxy. |
@@ -284,7 +327,8 @@ Each log line is JSON:
 
 - `open` and `close` events, with the client address, the target, the bytes each way and the
   duration;
-- `refused` events, with the reason.
+- `refused` events, with the reason;
+- `reload` and `reload-failed` events, after a [reload](#reload-tokens).
 
 Events after the token check also name the token: `token-` and the first 8 hex digits of its
 SHA-256. Find a token's name with `printf %s "$TOKEN" | sha256sum | cut -c1-8`. The token

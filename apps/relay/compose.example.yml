@@ -8,6 +8,8 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      # The token files reload without a restart: `docker compose kill -s HUP relay` (README.md,
+      # "Reload tokens"). Write a file in place: a new file is not seen in the container.
       RELAY_TOKEN_FILE: /run/secrets/relay_token
       # The SSH servers the relay may reach, host:port, comma-separated.
       RELAY_TARGETS: web1.example.net:22,web2.example.net:22

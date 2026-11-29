@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+What's new:
+- **The relay reloads its token files on `SIGHUP`,** without a restart. See
+  [Relay: reload tokens](#relay-reload-tokens).
+- **`RELAY_MAX_PER_TOKEN`** caps the sessions of one relay token, from every address.
+
+### Relay: reload tokens
+
+- **On `SIGHUP`** the relay reads `RELAY_TOKEN_FILE`, `RELAY_CONNECTORS_FILE` and
+  `RELAY_CLIENTS_FILE` again.
+  - The same rules apply as at start. On any error it keeps all its old tokens and logs
+    `reload-failed`.
+  - A valid set replaces the old one at once. Unchanged tokens keep their connections.
+  - Sessions and connectors their token no longer allows close with 1008. A waiting client gets 401.
+  - The log line `reload` gives counts, never a token.
+  - Limits, targets and environment variables stay as at start.
+  - `docker kill -s HUP`, `kill -HUP`. In Kubernetes, something must still send the signal.
+  - See [reload tokens](apps/relay/README.md#reload-tokens).
+- **`RELAY_MAX_PER_TOKEN`:** the most sessions one client token holds, waiting ones included.
+  - Its default is `RELAY_MAX_CONNECTIONS`, so nothing changes: one shared team token is common.
+  - With several tokens, set it lower: one leaked token then can't fill the relay.
+  - Over the cap a client gets 429, as for the other caps. Clients already explain it.
+
 ## 0.39.0
 
 What's new:

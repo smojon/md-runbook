@@ -41,6 +41,8 @@ export interface RelayConfig {
   origins: readonly string[];
   maxConnections: number;
   maxPerClient: number;
+  /** Client sessions one token may hold, from every address, waiting ones included; undefined: maxConnections. */
+  maxPerToken?: number;
   /** Failed token checks one client address may make per `failWindowMs` before it is refused. */
   maxFailures: number;
   failWindowMs: number;
@@ -235,6 +237,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
   if (connectors.length > 0 && clients.length === 0 && (tokens.length === 0 || v1Names.length === 0))
     throw new Error('Pairing mode needs a client: RELAY_CLIENTS_FILE, or RELAY_V1_NAMES for the v1 tokens (they reach no name without it)');
 
+  const maxConnections = num(env, 'RELAY_MAX_CONNECTIONS', 50);
   return {
     host: env.RELAY_HOST ?? '127.0.0.1',
     // 0: a port the system picks.
@@ -242,8 +245,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     tokens,
     targets,
     origins: list(env.RELAY_ORIGINS),
-    maxConnections: num(env, 'RELAY_MAX_CONNECTIONS', 50),
+    maxConnections,
     maxPerClient: num(env, 'RELAY_MAX_PER_CLIENT', 8),
+    // By default as many as the relay holds: no change. One v1 token per team is the documented
+    // setup (README, "Settings"), often the relay's only token; a lower cap would only lower the
+    // relay's capacity there. With several tokens, set it so one leaked token can't fill the relay.
+    maxPerToken: num(env, 'RELAY_MAX_PER_TOKEN', maxConnections),
     maxFailures: num(env, 'RELAY_MAX_FAILURES', 10),
     // 0: failed checks are never counted. No upper bound: the sweep timer is clamped (relay.ts).
     failWindowMs: num(env, 'RELAY_FAIL_WINDOW_SECONDS', 600, 0) * 1000,

@@ -230,6 +230,9 @@ Storage:
   a brute force gets nowhere. A connector token holds 32 characters or more after `mdrbc-`.
 - `RELAY_MAX_PER_CLIENT` and `RELAY_MAX_CONNECTIONS` count client sessions, held ones too.
 - `RELAY_MAX_PER_NAME` caps client sessions per name, 32 by default.
+- `RELAY_MAX_PER_TOKEN` (0.40) caps client sessions per token, from every address. By default
+  it equals `RELAY_MAX_CONNECTIONS`.
+- The token files reload on `SIGHUP` (0.40). What a token no longer allows closes; the rest stays.
 - Control sockets count per name, not per address: a cluster's connectors may share one.
 - New events: `connector-up` and `connector-down` (name, token name, source, why), and
   `connector-duplicate`. A client that goes while held logs `left`; a session moved logs `handover`.
@@ -265,7 +268,7 @@ New risks, and what limits them:
 | Risk | Mitigation |
 |---|---|
 | The relay is compromised. | It sees ciphertext and metadata only. It can deny service, or offer a new host key: clients pin keys. Two relays; break-glass with `kubectl port-forward`. The operator hands out the host key with the client token: a `known_hosts` line for ssh, the fingerprint for VS Code's Trust. The app takes it with pairing (0.38). |
-| A connector token is stolen. | It serves one name, on one relay (a token per relay). Sessions go to the oldest connector. Alert on `connector-duplicate` and `connector-refused-limit` in the relay logs. A CIDR pin on every connector line; revoke its line in the relay's file (a restart of that relay). |
+| A connector token is stolen. | It serves one name, on one relay (a token per relay). Sessions go to the oldest connector. Alert on `connector-duplicate` and `connector-refused-limit` in the relay logs. A CIDR pin on every connector line; revoke its line in the relay's file, then `SIGHUP` it (0.40). |
 | A client token is stolen. | It reaches sshd's pre-auth surface, nothing more. Scoped names, caps, lockout, 127.x penalties. An SSH key is still required. |
 | Denial of service on the relay. | Two relays; port-forward; a manual, IP-restricted Service. |
 | Someone takes a name. | The operator binds each name to its tokens. |
