@@ -25,7 +25,7 @@ import { RUN_SIGNATURE_NAMESPACE } from '@md-runbook/core/runReport';
 import { HardwareKey } from '../../modules/hardware-key';
 import { deleteSecret, getSecret, setSecret } from '../storage/secure';
 import { dropAppCert } from './appCert';
-import { disconnectAll } from './connections';
+import { withAllDisconnected } from './connections';
 import { createPasskey, forgetPasskey, loadPasskey, passkeysAvailable } from './passkey';
 import { type WebKeyBlocker, loadWebKey, makeWebKey, removeWebKey, webKeyBlocker, webKeysAvailable } from './webKey';
 import { loadSettings, outputSettings, setOutputSetting } from '../settings/store';
@@ -181,14 +181,15 @@ export async function resetAppKey(): Promise<void> {
  */
 export async function replaceWithUnexportableKey(): Promise<AppKey> {
   // Made first: if the browser refuses, the current key stays.
-  const pair = await makeWebKey();
+  const key: Promise<AppKey> = Promise.resolve({ pair: await makeWebKey(), storage: 'browser-key' });
   cached = undefined;
-  // Open shells logged in with the old key: they would keep it in memory.
-  await disconnectAll();
-  await deleteSecret(KEY);
-  await dropAppCert();
-  cached = Promise.resolve({ pair, storage: 'browser-key' });
-  return cached;
+  // Open shells logged in with the old key (or set up meanwhile with it): they would keep it in memory.
+  await withAllDisconnected(async () => {
+    await deleteSecret(KEY);
+    await dropAppCert();
+    cached = key;
+  });
+  return key;
 }
 
 /**
@@ -200,20 +201,22 @@ export async function replaceWithUnexportableKey(): Promise<AppKey> {
 export async function setKeyNeedsUser(on: boolean): Promise<AppKey> {
   if (on && passkeysAvailable()) {
     // Made first: a refused or cancelled passkey leaves the current key and the setting as they were.
-    const pair = await createPasskey();
+    const key: Promise<AppKey> = Promise.resolve({ pair: await createPasskey(), storage: 'passkey' });
     setOutputSetting('keyNeedsUser', true);
     cached = undefined;
-    // Open shells logged in with the old key: they would keep it in memory.
-    await disconnectAll();
-    await deleteSecret(KEY);
-    await dropAppCert();
-    if (webKeysAvailable()) await removeWebKey();
-    cached = Promise.resolve({ pair, storage: 'passkey' });
-    return cached;
+    // Open shells logged in with the old key (or set up meanwhile with it): they would keep it in memory.
+    await withAllDisconnected(async () => {
+      await deleteSecret(KEY);
+      await dropAppCert();
+      if (webKeysAvailable()) await removeWebKey();
+      cached = key;
+    });
+    return key;
   }
-  await disconnectAll();
-  setOutputSetting('keyNeedsUser', on);
-  await resetAppKey();
+  await withAllDisconnected(async () => {
+    setOutputSetting('keyNeedsUser', on);
+    await resetAppKey();
+  });
   return appKeyInfo();
 }
 

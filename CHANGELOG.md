@@ -26,6 +26,11 @@ What's new:
   - With several tokens, set it lower: one leaked token then can't fill the relay.
   - Over the cap a client gets 429, as for the other caps. Clients already explain it.
 
+- **No shell keeps the old key after the app's Forget relays and keys or a key change.**
+  - A connection set up meanwhile is closed at the end too.
+  - App and VS Code: a session closed while it connects closes the late shell. The cell says to
+    run again.
+
 ## 0.39.0
 
 What's new:

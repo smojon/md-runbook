@@ -11,7 +11,7 @@
  *   passkey again).
  * - A pairing still waiting to be confirmed.
  * - Every open shell, first: one through a relay keeps running otherwise, and a cached connection
- *   keeps the thrown-away key in memory.
+ *   keeps the thrown-away key in memory. Again at the end, for one set up meanwhile.
  *
  * The stored secrets (${secret:NAME}), library tokens and alert pushes have their own Forget.
  */
@@ -21,7 +21,7 @@ import { clearPendingPairing } from '../pairing/pending';
 import { deleteSecret, secretKeys } from '../storage/secure';
 import { loadSettings, outputSettings, setOutputSetting } from '../settings/store';
 import { resetAppKey } from './appKey';
-import { disconnectAll } from './connections';
+import { withAllDisconnected } from './connections';
 import { passkeysAvailable } from './passkey';
 import { isRelayTokenKey, savedRelayTokenKeys, setRelayList } from './relaySettings';
 
@@ -36,16 +36,17 @@ const listeners = new Set<() => void>();
 export async function forgetRelaysAndKeys(): Promise<Forgotten> {
   try {
     clearPendingPairing();
-    await disconnectAll();
-    await setRelayList([]);
-    // The index (tokens written since 0.39), and the fixed places (written before it).
-    const tokens = new Set([...(await secretKeys()).filter(isRelayTokenKey), ...(await savedRelayTokenKeys())]);
-    for (const k of tokens) await deleteSecret(k);
-    const hosts = await removeRelayHosts();
-    await loadSettings();
-    if (passkeysAvailable() && outputSettings().keyNeedsUser) setOutputSetting('keyNeedsUser', false);
-    await resetAppKey();
-    return { hosts };
+    return await withAllDisconnected(async () => {
+      await setRelayList([]);
+      // The index (tokens written since 0.39), and the fixed places (written before it).
+      const tokens = new Set([...(await secretKeys()).filter(isRelayTokenKey), ...(await savedRelayTokenKeys())]);
+      for (const k of tokens) await deleteSecret(k);
+      const hosts = await removeRelayHosts();
+      await loadSettings();
+      if (passkeysAvailable() && outputSettings().keyNeedsUser) setOutputSetting('keyNeedsUser', false);
+      await resetAppKey();
+      return { hosts };
+    });
   } finally {
     // Screens showing the key or the relays read them again, even after a failure part way.
     forgets++;

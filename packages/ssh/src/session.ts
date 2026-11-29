@@ -45,11 +45,14 @@ export interface SignedRun {
 
 /** The gate refused: exit 126 with its reason, as the gate reports refused cells itself. */
 const REFUSED = 126;
+const SESSION_CLOSED = 'the session was closed: run again';
 
 export class RemoteSession {
   private shell: RemoteShell | undefined;
   private connecting: Promise<RemoteShell> | undefined;
   private hadShell = false;
+  /** close() was called: for good, unlike a shell that ended (that one reconnects). */
+  private closed = false;
   /** The manifest loaded into the current shell's gate, and the parameters set there. */
   private loaded:
     | { shell: RemoteShell; manifest: string; signature: string; principal: string; params: Map<string, string>; alert: string }
@@ -109,7 +112,12 @@ export class RemoteSession {
     return lost ? { ...r, newShell: true } : r;
   }
 
+  /**
+   * Close the shell, for good: later cells fail (make a new session), and a connection still being
+   * opened is closed as soon as it is open, never used.
+   */
   async close(): Promise<void> {
+    this.closed = true;
     const s = this.shell;
     this.shell = undefined;
     this.hadShell = false;
@@ -160,9 +168,16 @@ export class RemoteSession {
   }
 
   private async ensure(): Promise<RemoteShell> {
+    if (this.closed) throw new Error(SESSION_CLOSED);
     if (this.shell?.isOpen) return this.shell;
     this.connecting ??= (async () => RemoteShell.connect(this.open, this.opts))().finally(() => (this.connecting = undefined));
     const shell = await this.connecting;
+    if (this.closed) {
+      // close() came while it connected: nothing holds this shell, so it closes now (each waiter
+      // calls this; closing a closed shell does nothing).
+      await shell.close().catch(() => undefined);
+      throw new Error(SESSION_CLOSED);
+    }
     this.shell = shell;
     this.hadShell = true;
     return shell;

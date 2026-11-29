@@ -7,14 +7,27 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { addHost, getHosts, resetHosts } from '../hosts/store';
 import { outputSettings, resetSettings, setOutputSetting } from '../settings/store';
-import { appKeyInfo, setKeyNeedsUser } from '../ssh/appKey';
+import { APP_KEY_SECRET, appKeyInfo, setKeyNeedsUser } from '../ssh/appKey';
 import { disconnectAll } from '../ssh/connections';
 import { forgetRelaysAndKeys } from '../ssh/forgetRelays';
 import { forgetPasskey } from '../ssh/passkey';
 import { getRelayList, setRelayList } from '../ssh/relaySettings';
+import { getSecret } from '../storage/secure';
 
 jest.mock('../../modules/hardware-key', () => ({ HardwareKey: null }));
-jest.mock('../ssh/connections', () => ({ disconnectAll: jest.fn(async () => undefined) }));
+jest.mock('../ssh/connections', () => {
+  const disconnectAll = jest.fn(async () => undefined);
+  // As connections.ts does it, through the mocked disconnectAll, so the test sees each close.
+  const withAllDisconnected = async <T,>(change: () => Promise<T>): Promise<T> => {
+    await disconnectAll();
+    try {
+      return await change();
+    } finally {
+      await disconnectAll();
+    }
+  };
+  return { disconnectAll, withAllDisconnected };
+});
 let mockPasskeys = false;
 jest.mock('../ssh/passkey', () => ({
   PASSKEY_SECRET: 'app-key.passkey',
@@ -38,28 +51,37 @@ beforeEach(async () => {
   resetHosts();
   resetSettings();
   mockPasskeys = false;
-  jest.mocked(disconnectAll).mockClear();
+  jest.mocked(disconnectAll).mockReset();
 });
 afterEach(() => {
   jest.restoreAllMocks();
 });
 
-it('Forget closes every open shell before the relays and the key go', async () => {
+it('Forget closes every open shell before the relays and the key go, and again after', async () => {
   await setRelayList([{ url: 'wss://r1.example.net', token: TOKEN }]);
   addHost({ name: 'ops-prod', hostname: 'ops-prod', port: 2222, username: 'ops', via: 'relay', relayName: 'prod-eu' });
-  let relaysAtClose: unknown;
-  jest.mocked(disconnectAll).mockImplementationOnce(async () => {
-    relaysAtClose = (await getRelayList()).length;
+  await appKeyInfo();
+  const atClose: { relays: number; key: boolean }[] = [];
+  jest.mocked(disconnectAll).mockImplementation(async () => {
+    atClose.push({ relays: (await getRelayList()).length, key: (await getSecret(APP_KEY_SECRET)) !== null });
   });
   await forgetRelaysAndKeys();
-  expect(disconnectAll).toHaveBeenCalledTimes(1);
-  expect(relaysAtClose).toBe(1);
+  // The second: for a connection set up meanwhile with the old key or relay token.
+  expect(atClose).toEqual([
+    { relays: 1, key: true },
+    { relays: 0, key: false },
+  ]);
   expect(getHosts()).toEqual([]);
 });
 
-it('turning "ask for Face ID" on or off closes the shells logged in with the old key', async () => {
+it('turning "ask for Face ID" on or off closes the shells logged in with the old key, and again after the new one', async () => {
+  await appKeyInfo();
+  const keyAtClose: boolean[] = [];
+  jest.mocked(disconnectAll).mockImplementation(async () => {
+    keyAtClose.push((await getSecret(APP_KEY_SECRET)) !== null);
+  });
   await setKeyNeedsUser(false);
-  expect(disconnectAll).toHaveBeenCalledTimes(1);
+  expect(keyAtClose).toEqual([true, false]);
 });
 
 it('web, passkey on: Forget turns the switch off, so the next use makes a browser key', async () => {

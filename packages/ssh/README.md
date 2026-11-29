@@ -29,7 +29,8 @@ const r = await session.run('cd /srv && ls', { timeoutMs: 60_000, signal, onStdo
   `shellEnded` in the result.
 - **Reconnects:** after the connection or the shell ended, the next cell opens a new shell (same
   host-key check). Its result has `newShell`: the state of earlier cells is gone. Cells are never
-  re-run on their own.
+  re-run on their own. `close()` is for good: later cells fail, and a connection still opening
+  is closed once open.
 - **End-of-cell marker:** `<RS>__MDRB_<id>__ <exit>` on stderr and on stdout. Both, because the
   server reads the two streams separately. With one marker, stderr could still be on its way
   when the cell is reported done.

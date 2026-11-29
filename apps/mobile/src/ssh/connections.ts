@@ -140,3 +140,17 @@ export async function disconnectAll(): Promise<void> {
   generation++;
   await Promise.all(all.map((e) => closeSoon(e.session)));
 }
+
+/**
+ * Change the key or the relays (`change`) with every shell closed before and after: a connection
+ * set up while it runs may have the old key or relay token, so it is dropped (or refused) at the
+ * end, also when `change` fails part way.
+ */
+export async function withAllDisconnected<T>(change: () => Promise<T>): Promise<T> {
+  await disconnectAll();
+  try {
+    return await change();
+  } finally {
+    await disconnectAll();
+  }
+}
