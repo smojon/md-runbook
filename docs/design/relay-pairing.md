@@ -136,10 +136,13 @@ The new endpoints accept a request with no Origin, with the relay's own, or with
 ### Phones (React Native)
 
 The app on iOS and Android opens `/v1/connect` with React Native's WebSocket
-(`apps/mobile/src/ssh/wsStream.ts`), not the SSH library's `WebSocketStream`. Measured on CI's
-Android emulator (API 34, OkHttp 4.9.2) and iPhone simulator (iOS 26.5, SocketRocket 0.7.1),
-React Native 0.88.1, against this relay on the runner: App runs 46198494274 and 46202272960
-(the device flow `apps/mobile/e2e/maestro/relay.yaml`).
+(`apps/mobile/src/ssh/wsStream.ts`), not the SSH library's `WebSocketStream`. Measured with React
+Native 0.88.1, against this relay on a CI runner:
+
+- Android: the emulator, API 34, OkHttp 4.9.2.
+- iOS: the iPhone simulator, iOS 26.5, SocketRocket 0.7.1.
+- App runs 46198494274, 46202272960 and 46203449389: the device flow
+  `apps/mobile/e2e/maestro/relay.yaml`.
 
 | Question | Android | iOS |
 |---|---|---|
@@ -155,6 +158,7 @@ React Native 0.88.1, against this relay on the runner: App runs 46198494274 and 
 | 4 MiB down, every byte checked | 463 ms (8.6 MiB/s) | 1103 ms (3.6 MiB/s) |
 | 2 MiB up, every byte checked | 192 ms (10.4 MiB/s) | 355 ms (5.6 MiB/s) |
 | A cell through the relay (SSH end to end) | runs | runs |
+| Hermes' `new URL` of `wss://Relay.Example.NET:8443/base/` | host `relay.example.net:8443`, port `8443`, path `/base/` | (pending) |
 
 What follows for the app:
 

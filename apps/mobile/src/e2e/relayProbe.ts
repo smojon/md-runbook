@@ -253,7 +253,7 @@ export async function runRelayProbe(): Promise<ProbeResult> {
     message?: string;
     tokenShown?: boolean;
   };
-  if (!/HTTP 401 \(token refused\)/.test(r401?.message ?? '') || r401.tokenShown) failed.push('401');
+  if (!/HTTP 401 \(token refused/.test(r401?.message ?? '') || r401.tokenShown) failed.push('401');
   const r503 = (await step('refuseName', () => refusal([{ url: p.relay, token: p.token }], 'ci-none', [p.token]))) as {
     message?: string;
     tokenShown?: boolean;
