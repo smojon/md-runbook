@@ -538,7 +538,9 @@ export async function checkOne(
     if ((await verifySshsig(signature, manifest, SIGNATURE_NAMESPACE, subtle)) !== true) return { result: 'invalid' };
   } catch (e) {
     // The key matched a trusted one: anything but "this device can't check it" is a bad signature.
-    return e instanceof CannotCheck ? { result: 'unknown', cantCheck: true } : { result: 'invalid' };
+    // A key type this device lacks is "can't check"; its Web Crypto failing on one it has is not
+    // (that may be a tampered signature): invalid, so a tamper warning isn't lost.
+    return e instanceof CannotCheck && e.lacking ? { result: 'unknown', cantCheck: true } : { result: 'invalid' };
   }
   return { result: 'verified', check: { name, fingerprint: key.fingerprint, wildcard: !key.principals.includes(name) } };
 }

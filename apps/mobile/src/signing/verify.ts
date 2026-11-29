@@ -131,7 +131,20 @@ const FLAG_EXTENSIONS = 0x80;
 export const MIN_RSA_BITS = 2048;
 
 /** Why a signature can't be checked on this device (no Web Crypto, a key type or algorithm it lacks): "can't check", not "bad". */
-export class CannotCheck extends Error {}
+export class CannotCheck extends Error {
+  /**
+   * `lacking`: this device has no such algorithm (no Web Crypto, a key type it doesn't know,
+   * NotSupportedError). Otherwise its Web Crypto failed on a key type it has: that can be a bad
+   * signature (a point off the curve, r or s out of range), so a caller that matched a trusted key
+   * counts it as invalid (trust.ts checkOne).
+   */
+  constructor(
+    message: string,
+    readonly lacking = true,
+  ) {
+    super(message);
+  }
+}
 
 /**
  * A Web Crypto call as this device runs it: an error of its own is "can't check", not a bad
@@ -145,7 +158,8 @@ async function device<T>(call: () => Promise<T>): Promise<T> {
     return await call();
   } catch (e) {
     if (typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'DataError') throw e;
-    throw new CannotCheck(e instanceof Error ? e.message : String(e));
+    const notSupported = typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'NotSupportedError';
+    throw new CannotCheck(e instanceof Error ? e.message : String(e), notSupported);
   }
 }
 

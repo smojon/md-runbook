@@ -35,7 +35,7 @@ import {
   withSignature,
 } from '@md-runbook/core/signing';
 import { signSshsig } from '@md-runbook/ssh';
-import { AllowedSigner, SignerCheck, checkOne } from './trust';
+import { AllowedSigner, SignerCheck, checkOne, signerAllows } from './trust';
 import { CannotCheck, keyFingerprint, parseSshsig, verifySshsig } from './verify';
 
 /** What an old signature block is checked with before signing again or co-signing builds on it. */
@@ -91,7 +91,7 @@ export interface SignatureCheck {
 /**
  * A block that is built on: `by` is the trusted signer whose signature checked out (undefined:
  * this app's key); `signatures` each signature's check; `tied`: known to be this runbook's (a
- * library copy whose library has it, or signed under its path's own name or a name seen there).
+ * library copy signed under its path's own name or a name seen there).
  * Otherwise nothing ties a block to the file, so the card shows what is kept and offers to sign
  * as new (as VS Code asks).
  */
@@ -123,14 +123,21 @@ async function checkSignature(
   subtle: SubtleCrypto,
 ): Promise<SignatureCheck> {
   const s = parseSshsig(signature);
-  /** Not verified here: whether it checks out by the key it names itself (an SSHSIG carries its key). */
+  const now = trust.now ?? Date.now();
+  /** A key is trusted for this name: then only a signature by such a key counts, anything else is bad. */
+  const trustedName = trust.keys.some((k) => signerAllows(k, signer, SIGNATURE_NAMESPACE, now));
+  /**
+   * Not verified here. Sound (kept when co-signing) only for a name no trusted key is for, and when
+   * it checks out by the key it names itself (an SSHSIG carries its key), or that key's type is one
+   * this device lacks.
+   */
   const unverified = async (cantCheck: boolean): Promise<SignatureCheck> => {
-    let sound = cantCheck;
-    if (!cantCheck) {
+    let sound = false;
+    if (!trustedName) {
       try {
         sound = await verifySshsig(signature, manifest, SIGNATURE_NAMESPACE, subtle);
       } catch (e) {
-        sound = e instanceof CannotCheck;
+        sound = e instanceof CannotCheck && e.lacking;
       }
     }
     return { signer, verified: false, mine: false, cantCheck, sound, ...(s ? { fingerprint: keyFingerprint(s.publicKey) } : {}) };
@@ -141,10 +148,10 @@ async function checkSignature(
         return { signer, verified: true, mine: true, cantCheck: false, sound: true };
       return unverified(false);
     } catch (e) {
-      return unverified(e instanceof CannotCheck);
+      return unverified(e instanceof CannotCheck && e.lacking);
     }
   }
-  const r = await checkOne(signer, signature, manifest, trust.keys, subtle, trust.now ?? Date.now());
+  const r = await checkOne(signer, signature, manifest, trust.keys, subtle, now);
   return r.result === 'verified'
     ? { signer, verified: true, mine: false, check: r.check, cantCheck: false, sound: true }
     : unverified(r.result === 'unknown' && r.cantCheck === true);
@@ -177,8 +184,9 @@ export async function trustBlock(text: string, trust: SignTrust): Promise<BlockT
   if (ref && manifest.name !== ref.name) return otherName;
   const seen = Math.max(ref?.version ?? 0, lib.seen(manifest.name) ?? 0);
   if (manifest.version < seen) return { ok: false, why: 'older', version: manifest.version, seen };
-  // Tied: the library's copy has this name, or it is the path's own name, or one seen at this path.
-  const tied = ref !== undefined || manifest.name.toLowerCase() === nameOfPath(lib.path) || lib.seen(manifest.name) !== undefined;
+  // The library's copy only refuses (another name, an older version): what the library serves is
+  // the library writer's, so it never ties a block by itself.
+  const tied = manifest.name.toLowerCase() === nameOfPath(lib.path) || lib.seen(manifest.name) !== undefined;
   return { ok: true, block, manifest, by, signatures, tied };
 }
 
@@ -187,6 +195,10 @@ export async function trustBlock(text: string, trust: SignTrust): Promise<BlockT
  * checks out (`trust` without `library`): its signed name and version.
  */
 export async function publishedRef(text: string, trust: SignTrust): Promise<{ name: string; version: number } | undefined> {
+  // Only a copy whose blocks are as signed: a library writer without a key can paste another
+  // runbook's genuine block into a file and change its cells (review, 2026-11-28).
+  const block = readSignature(text);
+  if (!block || !cosignable(text, block)) return undefined;
   const t = await trustBlock(text, { ...trust, library: undefined });
   return t?.ok ? { name: t.manifest.name, version: t.manifest.version } : undefined;
 }

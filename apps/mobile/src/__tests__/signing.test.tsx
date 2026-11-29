@@ -419,11 +419,12 @@ describe('signing again and co-signing build only on a trusted signature (as the
       version: 3,
       seen: 4,
     });
+    // The library's copy only refuses: the same name and version there don't tie the block by themselves.
     expect(
       await trustBlock(teamSigned(), at('staging/ops/restart-api.md', { published: { name: 'ops/restart-api', version: 3 } })),
     ).toMatchObject({
       ok: true,
-      tied: true,
+      tied: false,
     });
     // Without the library's copy: a name seen at this path ties it; the path's own name ties it.
     expect(await trustBlock(teamSigned(), at('staging/ops/restart-api.md', { seen: 2 }))).toMatchObject({ ok: true, tied: true });
@@ -431,6 +432,18 @@ describe('signing again and co-signing build only on a trusted signature (as the
     // The reference itself: the library copy's name and version when its signature checks out.
     expect(await publishedRef(teamSigned(), team(ALICE))).toEqual({ name: 'ops/restart-api', version: 3 });
     expect(await publishedRef(teamSigned(), { keys: [] })).toBeUndefined();
+    // A library writer without a key: ops/restart-api's genuine block pasted into
+    // staging/ops/restart-api.md, its cells changed. No reference, and the copy is untied.
+    const edited = withSignature(
+      '# Restart API\n\n' + fence('bash', 'kubectl -n ${param:NS} delete deploy/api'),
+      readSignature(teamSigned())!,
+    );
+    expect(await publishedRef(edited, team(ALICE))).toBeUndefined();
+    const ref = await publishedRef(edited, team(ALICE));
+    expect(await trustBlock(edited, at('staging/ops/restart-api.md', ref ? { published: ref } : {}))).toMatchObject({
+      ok: true,
+      tied: false,
+    });
   });
 
   it('a trusted signer this device can\'t check is "can\'t check", not "not trusted"', async () => {
@@ -444,9 +457,15 @@ describe('signing again and co-signing build only on a trusted signature (as the
         verify: real.verify.bind(real),
       }) as unknown as SubtleCrypto;
     const named = (name: string): Error => Object.assign(new Error(name), { name });
-    // A key type it lacks (NotSupportedError), or an error of its native side (a plain Error, OperationError).
-    for (const e of [named('NotSupportedError'), new Error('native failure'), named('OperationError')])
-      expect(await trustBlock(teamSigned(), { ...team(ALICE), subtle: failing(e) })).toEqual({ ok: false, why: 'cantCheck' });
+    // A key type it lacks (NotSupportedError): can't check.
+    expect(await trustBlock(teamSigned(), { ...team(ALICE), subtle: failing(named('NotSupportedError')) })).toEqual({
+      ok: false,
+      why: 'cantCheck',
+    });
+    // Its Web Crypto failing on a key type it has (a plain native error, OperationError: a point off
+    // the curve, r or s out of range) with alice's trusted key: invalid, not "can't check".
+    for (const e of [new Error('native failure'), named('OperationError')])
+      expect(await trustBlock(teamSigned(), { ...team(ALICE), subtle: failing(e) })).toEqual({ ok: false, why: 'unverified' });
     // Key data it refuses (DataError) is the signature's: not trusted.
     expect(await trustBlock(teamSigned(), { ...team(ALICE), subtle: failing(named('DataError')) })).toEqual({
       ok: false,
@@ -494,6 +513,38 @@ describe('signing again and co-signing build only on a trusted signature (as the
       ['alice@example.net', true],
       ['carol@example.net', true],
       ['carol2@example.net', false],
+    ]);
+    // Under a name a key is trusted for, only that key counts: bob's genuine signature as "alice" is
+    // bad (dropped), and so is one that key's type fails on (no "sound" from can't check).
+    const asAlice = withSignature(TEAM_RB, {
+      ...readSignature(teamSigned())!,
+      cosigners: [{ signer: 'alice@example.net', signed: '2026-11-28', signature: BOB_SIG }],
+    });
+    const e = await cosignTrusted(asAlice, team(ALICE));
+    expect('signatures' in e && e.signatures.map((x) => [x.signer, x.verified, x.sound])).toEqual([
+      ['alice@example.net', true, true],
+      ['alice@example.net', false, false],
+    ]);
+    const bobTrusted = withSignature(TEAM_RB, {
+      ...readSignature(teamSigned())!,
+      cosigners: [{ signer: 'bob@example.net', signed: '2026-11-28', signature: BOB_SIG }],
+    });
+    const f = await cosignTrusted(bobTrusted, { ...team(ALICE, BOB), subtle: failing });
+    expect('signatures' in f && f.signatures.map((x) => [x.signer, x.cantCheck, x.sound])).toEqual([
+      ['alice@example.net', false, true],
+      ['bob@example.net', true, false],
+    ]);
+    const brokenEc = {
+      ...failing,
+      importKey: async (...args: unknown[]) => {
+        if ((args[2] as { name: string }).name === 'ECDSA') throw new Error('point not on curve');
+        return (globalThis.crypto.subtle.importKey as (...a: unknown[]) => Promise<CryptoKey>)(...args);
+      },
+    } as unknown as SubtleCrypto;
+    const g = await cosignTrusted(bobTrusted, { ...team(ALICE, BOB), subtle: brokenEc });
+    expect('signatures' in g && g.signatures.map((x) => [x.signer, x.cantCheck, x.sound])).toEqual([
+      ['alice@example.net', false, true],
+      ['bob@example.net', false, false],
     ]);
   });
 
@@ -596,8 +647,8 @@ describe('signing again and co-signing in the app (the screen)', () => {
 
 describe('the co-sign card names only the signatures that checked out', () => {
   it('a key trusted for a pattern of names shows its fingerprint; one not checked here is kept and named with its key; a bad one is left out', async () => {
-    // A key line for every name at example.net (alice's key); carol's line carries bob's genuine signature, carol2's a damaged one.
-    addSigners(ALICE.replace('alice@example.net', '*@example.net'));
+    // alice's key for a pattern of names (alice*@example.net); carol (no key trusted for her) carries bob's genuine signature, carol2 a damaged one.
+    addSigners(ALICE.replace('alice@example.net', 'alice*@example.net'));
     setSignerName('reviewer@example.net');
     const text = withSignature(TEAM_RB, {
       ...readSignature(teamSigned())!,
