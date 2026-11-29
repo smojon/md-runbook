@@ -169,6 +169,11 @@ What follows for the app:
   so a 503 on a phone names the three likely causes.
 - Phones take no `ws://` relay, even to the phone itself. CI builds (`MD_RUNBOOK_E2E=1`, never a
   release) are the exception, for 127.0.0.1 only.
+- Redirects: OkHttp, under React Native's WebSocket on Android, follows a 3xx and sends the
+  upgrade's headers again, the token's subprotocol among them. The app turns redirects off
+  (`apps/mobile/modules/relay-socket`) and opens no relay socket without that. iOS's SocketRocket
+  never follows one. The device flow checks both: a 302 from a test relay is refused, and its
+  target gets no request.
 - React Native doesn't keep `bufferedAmount`. The SSH channel window bounds the bytes in flight:
   a channel waits for the peer's window adjust before it sends more.
 - The numbers are from emulators on CI runners, over loopback, with base64 across React Native's

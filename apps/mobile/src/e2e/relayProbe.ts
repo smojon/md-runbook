@@ -260,6 +260,15 @@ export async function runRelayProbe(): Promise<ProbeResult> {
   };
   if (!/HTTP 503 \(ops host ci-none/.test(r503?.message ?? '') || r503.tokenShown) failed.push('503');
 
+  // Threat model L2: a relay (here the test server on 8078) that answers /v1/connect with a 302 to
+  // another port. The app must refuse, and the target must see no request (so no token).
+  const redirect = (await step('redirect', async () => {
+    const r = await refusal([{ url: p.probe, token: p.token }], 'ci-redirect', [p.token]);
+    const hits = (await (await fetch(`${BASE}/redirect-hits`, { cache: 'no-store' })).json()) as unknown[];
+    return { ...r, targetRequests: hits.length };
+  })) as { opened?: boolean; message?: string; tokenShown?: boolean; targetRequests?: number };
+  if (redirect?.opened || redirect?.tokenShown || redirect?.targetRequests !== 0 || !redirect?.message) failed.push('redirect');
+
   // The host the flow runs a cell on, through the relay (hosts/store.ts reads it at the next start).
   await step('seed', async () => {
     // A dead relay first: the run goes through the second.

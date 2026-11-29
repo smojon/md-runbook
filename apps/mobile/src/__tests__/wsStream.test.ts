@@ -6,9 +6,17 @@
  * the device flow e2e/maestro/relay.yaml runs this for real.
  */
 import { Buffer } from 'buffer';
+import { Platform } from 'react-native';
 import { t } from '../i18n';
 import { RelayConnectError } from '../ssh/relayConnect';
 import { RnWebSocket, RnWebSocketConstructor, openRelayStream, scrub } from '../ssh/wsStream';
+
+const mockRelaySocket: { current: { noRedirects: jest.Mock } | null } = { current: null };
+jest.mock('../../modules/relay-socket', () => ({
+  get RelaySocket() {
+    return mockRelaySocket.current;
+  },
+}));
 
 const TOKEN = 'b04d6752122db1e60570b22f6eb68c93f9fb013f4466962c';
 const OTHER = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718';
@@ -283,6 +291,35 @@ describe('between the open and the stream (review of r38-phone-4)', () => {
     FakeWs.made[0]!.failWith(`reset by token.${TOKEN}`);
     const err = (await stream.read(1).catch((e: unknown) => e)) as Error;
     expect(err.message).toBe('the relay closed the connection (cut: reset by token.…)');
+  });
+});
+
+describe('Android: no relay socket unless redirects are off (threat model L2)', () => {
+  afterEach(() => {
+    mockRelaySocket.current = null;
+    jest.restoreAllMocks();
+  });
+
+  it('refuses without the native guard, before any request', async () => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    const f = relayFetch();
+    await expect(open({ relays: [relay()], name: 'prod-eu' }, f)).rejects.toThrow(t.relayRedirectGuard);
+    expect(FakeWs.made).toHaveLength(0);
+  });
+
+  it('turns redirects off before each socket, then connects', async () => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    mockRelaySocket.current = { noRedirects: jest.fn(() => true) };
+    FakeWs.plan.push((ws) => ws.open());
+    const stream = await open({ relays: [relay()], name: 'prod-eu' });
+    expect(mockRelaySocket.current.noRedirects).toHaveBeenCalledTimes(1);
+    await stream.close();
+  });
+
+  it('iOS needs no guard: SocketRocket never follows a redirect', async () => {
+    FakeWs.plan.push((ws) => ws.open());
+    await (await open({ relays: [relay()], name: 'prod-eu' })).close();
+    expect(FakeWs.made).toHaveLength(1);
   });
 });
 

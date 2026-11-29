@@ -35,31 +35,45 @@ describe('relay addresses in a CI device build', () => {
     expect(relayUrlProblem('ws://relay.example.net')).toBe('insecure');
   });
 
-  it('only MD_RUNBOOK_E2E=1 makes an e2e build (app.config.js)', () => {
+  it('an e2e build only when asked for, on CI, not on EAS, never with a release setting (app.config.js)', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const appConfig = require('../../app.config.js') as (c: { config: Record<string, unknown> }) => { extra?: { e2e?: unknown } };
     const env = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env;
-    const saved = env.MD_RUNBOOK_E2E;
+    const keys = ['MD_RUNBOOK_E2E', 'EXPO_PUBLIC_MD_RUNBOOK_E2E', 'CI', 'EAS_BUILD', 'MD_RUNBOOK_IOS_BUILD_NUMBER', 'ABIS'];
+    const saved = Object.fromEntries(keys.map((k) => [k, env[k]]));
+    const build = () => appConfig({ config: { name: 'x' } }).extra?.e2e;
     try {
-      delete env.MD_RUNBOOK_E2E;
-      expect(appConfig({ config: { name: 'x' } }).extra?.e2e).toBeUndefined();
+      for (const k of keys) delete env[k];
+      env.CI = 'true';
+      expect(build()).toBeUndefined();
       env.MD_RUNBOOK_E2E = 'true';
-      expect(appConfig({ config: { name: 'x' } }).extra?.e2e).toBeUndefined();
+      expect(build()).toBeUndefined();
+      // Both flags, on CI.
       env.MD_RUNBOOK_E2E = '1';
-      expect(appConfig({ config: { name: 'x' } }).extra?.e2e).toBe(true);
+      expect(build).toThrow('A CI device build needs EXPO_PUBLIC_MD_RUNBOOK_E2E=1');
+      env.EXPO_PUBLIC_MD_RUNBOOK_E2E = '1';
+      expect(build()).toBe(true);
+      delete env.MD_RUNBOOK_E2E;
+      expect(build).toThrow('A CI device build needs MD_RUNBOOK_E2E=1');
+      env.MD_RUNBOOK_E2E = '1';
+      // Not off CI, not on EAS.
+      delete env.CI;
+      expect(build).toThrow('A CI device build needs CI=true');
+      env.CI = 'true';
+      env.EAS_BUILD = 'true';
+      expect(build).toThrow('A CI device build needs not EAS_BUILD');
+      delete env.EAS_BUILD;
       // Never with a release's settings.
       env.MD_RUNBOOK_IOS_BUILD_NUMBER = '42';
-      expect(() => appConfig({ config: { name: 'x' } })).toThrow(
-        /MD_RUNBOOK_E2E=1 is for CI device builds only, not with MD_RUNBOOK_IOS_BUILD_NUMBER/,
-      );
+      expect(build).toThrow(/MD_RUNBOOK_E2E=1 is for CI device builds only, not with MD_RUNBOOK_IOS_BUILD_NUMBER/);
       delete env.MD_RUNBOOK_IOS_BUILD_NUMBER;
       env.ABIS = 'arm64-v8a';
-      expect(() => appConfig({ config: { name: 'x' } })).toThrow(/ABIS=arm64-v8a/);
+      expect(build).toThrow(/ABIS=arm64-v8a/);
     } finally {
-      delete env.MD_RUNBOOK_IOS_BUILD_NUMBER;
-      delete env.ABIS;
-      if (saved === undefined) delete env.MD_RUNBOOK_E2E;
-      else env.MD_RUNBOOK_E2E = saved;
+      for (const k of keys) {
+        if (saved[k] === undefined) delete env[k];
+        else env[k] = saved[k];
+      }
     }
   });
 });

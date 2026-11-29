@@ -631,6 +631,8 @@ const en = {
   relayTimedOut: (seconds: number) => `timed out after ${seconds} s`,
   relayWrongProtocol: 'it chose another protocol than mdrb-relay.v1',
   relayClosed: 'refused or dropped the connection',
+  /** Android without modules/relay-socket: its WebSocket would follow a redirect with the token. */
+  relayRedirectGuard: 'this build can’t turn off redirects for the relay’s connection, which could pass on its token: update the app',
   /** A browser hears no status from a refused WebSocket: the likely causes. */
   relayRefusedWeb: (name: string) =>
     `refused ${name} (a browser doesn’t say why): token refused, ${name} not allowed for it, its connector down, or this page’s origin not in the relay’s RELAY_ORIGINS`,

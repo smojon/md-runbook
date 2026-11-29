@@ -20,6 +20,8 @@ adb install -r "$apk" || exit 1
 # 127.0.0.1 are allowed in this build only (app.config.js, MD_RUNBOOK_E2E).
 adb reverse tcp:8022 tcp:8022 || exit 1
 adb reverse tcp:8078 tcp:8078 || exit 1
+# The redirect's target (threat model L2): a client that followed the test relay's 302 would come here.
+adb reverse tcp:8079 tcp:8079 || exit 1
 adb logcat -c || true
 adb logcat -v threadtime >"$out/logcat.txt" 2>&1 &
 logcat_pid=$!

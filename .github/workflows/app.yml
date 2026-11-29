@@ -73,6 +73,14 @@ jobs:
       # --with-deps installs Chromium's libraries with apt; when Ubuntu's mirror can't be reached
       # (2026-11-11: "Temporary failure resolving 'azure.archive.ubuntu.com'" for hours), the
       # runner's own libraries (it ships Chrome) are enough, so install the browser alone.
+      # A release bundle has no relay probe (src/app/e2e-relay.tsx: EXPO_PUBLIC_MD_RUNBOOK_E2E unset,
+      # its require folds away): its words and its server's address are not in the web build.
+      - name: No relay probe in a release bundle
+        run: |
+          if grep -rlE 'relay probe: PASS|127\.0\.0\.1:8078' dist; then
+            echo "::error::the relay probe (src/e2e/relayProbe.ts) is in the web bundle"
+            exit 1
+          fi
       - name: Web smoke test (Chromium)
         run: |
           npx playwright install --with-deps chromium || npx playwright install chromium
@@ -125,6 +133,7 @@ jobs:
         run: bash e2e/build-android.sh "$RUNNER_TEMP/apk"
         env:
           MD_RUNBOOK_E2E: '1'
+          EXPO_PUBLIC_MD_RUNBOOK_E2E: '1'
       - name: Reclaim build space
         run: rm -rf android node_modules/*/android/build node_modules/*/android/.cxx node_modules/@*/*/android/build node_modules/@*/*/android/.cxx
       - name: Install Maestro
@@ -216,6 +225,7 @@ jobs:
           grep -A1 -E '^  - SocketRocket' ios/Podfile.lock || true
         env:
           MD_RUNBOOK_E2E: '1'
+          EXPO_PUBLIC_MD_RUNBOOK_E2E: '1'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:

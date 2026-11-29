@@ -8,9 +8,10 @@
  * - iOS: MD_RUNBOOK_IOS_PUSH=1 adds the APNs entitlement (aps-environment). Only for builds signed
  *   with a profile that has Push Notifications: other signing fails with it.
  * - MD_RUNBOOK_IOS_BUILD_NUMBER: CFBundleVersion (TestFlight wants a new one per upload).
- * - MD_RUNBOOK_E2E=1 (the App workflow's device builds only, never a release): the relay probe
- *   screen (src/app/e2e-relay.tsx), and on Android cleartext to 127.0.0.1 (the test relay and
- *   server on the runner, through adb reverse). Release builds keep Android's default: no cleartext.
+ * - MD_RUNBOOK_E2E=1 with EXPO_PUBLIC_MD_RUNBOOK_E2E=1, on CI (CI=true), not on EAS: the App
+ *   workflow's device builds only, never a release. The relay probe screen (src/app/e2e-relay.tsx),
+ *   and on Android cleartext to 127.0.0.1 (the test relay and server on the runner, through adb
+ *   reverse). Release builds keep Android's default: no cleartext.
  */
 /* global __dirname */
 const fs = require('node:fs');
@@ -51,6 +52,18 @@ module.exports = ({ config }) => {
   if (buildNumber !== undefined && !/^\d{1,9}(\.\d{1,9}){0,2}$/.test(buildNumber))
     throw new Error(`MD_RUNBOOK_IOS_BUILD_NUMBER must be like 42 or 1.0.42, got ${JSON.stringify(buildNumber)}`);
   const e2e = process.env.MD_RUNBOOK_E2E === '1';
+  const e2eBundle = process.env.EXPO_PUBLIC_MD_RUNBOOK_E2E === '1';
+  // Positive: a CI device build is asked for (MD_RUNBOOK_E2E=1, its probe bundled with
+  // EXPO_PUBLIC_MD_RUNBOOK_E2E=1), on a CI runner (CI=true), and not on EAS (a store build).
+  if (e2e || e2eBundle) {
+    const missing = [
+      !e2e && 'MD_RUNBOOK_E2E=1',
+      !e2eBundle && 'EXPO_PUBLIC_MD_RUNBOOK_E2E=1',
+      process.env.CI !== 'true' && 'CI=true',
+      process.env.EAS_BUILD !== undefined && process.env.EAS_BUILD !== '' && 'not EAS_BUILD',
+    ].filter(Boolean);
+    if (missing.length > 0) throw new Error(`A CI device build needs ${missing.join(', ')}`);
+  }
   // A release never: TestFlight sets the build number (and push), a store or phone APK has
   // Firebase or is built for arm64 (app-apk.yml, ABIS=arm64-v8a).
   const release = [

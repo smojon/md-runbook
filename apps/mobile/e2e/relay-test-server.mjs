@@ -11,6 +11,11 @@
 //     WS   /close?code=N      sends 3 bytes, then closes with N
 //     WS   /text              sends a text frame
 //     GET  /refuse?status=N   (an upgrade) refuses it with N and x-md-runbook-reason: busy
+//     GET  /v1/server-info    a relay with pairing, so the app's own path (openRelayStream) runs here
+//     WS   /v1/connect        a 302 to http://127.0.0.1:8079 (threat model L2; OkHttp follows only
+//                             http(s) locations): the app must not follow it
+//     GET  /redirect-hits     what reached 8079: the requests, the token's length only (none, to pass)
+// - a server on 127.0.0.1:8079, the redirect's target: it logs every request and answers 404.
 //
 // Probe protocol (ci-probe): the connector sends DOWN_BYTES of xorshift32 bytes (seed 1) in
 // 32 KiB frames; the app checks them, then sends UP_BYTES (seed 2); the connector checks them and
@@ -182,6 +187,14 @@ const server = createServer((req, res) => {
       }),
     );
   }
+  if (req.method === 'GET' && url.pathname === '/v1/server-info') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return void res.end(JSON.stringify({ name: 'md-runbook-relay', protocol: 1, version: 'test', capabilities: ['ssh', 'pair.v1'] }));
+  }
+  if (req.method === 'GET' && url.pathname === '/redirect-hits') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return void res.end(JSON.stringify(redirectHits));
+  }
   if (req.method === 'POST' && url.pathname === '/report') {
     let body = '';
     req.setEncoding('utf8');
@@ -207,6 +220,12 @@ server.on('upgrade', (req, socket, head) => {
   const headers = headersOf(req);
   seen.push({ path: url.pathname + url.search, headers });
   log(`upgrade ${url.pathname}${url.search} ${JSON.stringify(headers)}`);
+  if (url.pathname === '/v1/connect') {
+    socket.end(
+      `HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:${REDIRECT_PORT}/v1/connect${url.search}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n`,
+    );
+    return;
+  }
   if (url.pathname === '/refuse') {
     const status = Number(url.searchParams.get('status') ?? 401);
     socket.end(
@@ -229,3 +248,19 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 server.listen(PORT, '127.0.0.1', () => log(`e2e relay test server on 127.0.0.1:${PORT}, relay ${RELAY}`));
+
+// The redirect's target: a client that followed the 302 would come here, with the token.
+const REDIRECT_PORT = 8079;
+const redirectHits = [];
+const target = createServer((req, res) => {
+  redirectHits.push({ method: req.method, path: req.url, headers: headersOf(req) });
+  log(`REDIRECT TARGET reached: ${req.method} ${req.url} ${JSON.stringify(headersOf(req))}`);
+  res.writeHead(404).end();
+});
+target.on('upgrade', (req, socket) => {
+  redirectHits.push({ method: req.method, path: req.url, headers: headersOf(req) });
+  log(`REDIRECT TARGET reached (upgrade): ${req.url} ${JSON.stringify(headersOf(req))}`);
+  socket.on('error', () => undefined);
+  socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n');
+});
+target.listen(REDIRECT_PORT, '127.0.0.1', () => log(`redirect target on 127.0.0.1:${REDIRECT_PORT}`));

@@ -19,6 +19,8 @@
  */
 import { BaseStream } from '@microsoft/dev-tunnels-ssh';
 import { Buffer } from 'buffer';
+import { Platform } from 'react-native';
+import { RelaySocket } from '../../modules/relay-socket';
 import { RELAY_SUBPROTOCOL } from '@md-runbook/ssh/relayRules';
 import { t } from '../i18n';
 import {
@@ -199,11 +201,18 @@ const tokenOf = (protocols: readonly string[]): string => protocols.find((p) => 
  * chose RELAY_SUBPROTOCOL; rejects with refusalMessage when the platform tells the status, the
  * platform's message otherwise (scrubbed), relayTimedOut after `timeoutMs`. A socket that opens
  * after the timeout is closed at once (Android can't close one that is still connecting).
+ *
+ * Android: no socket unless redirects are off (modules/relay-socket): OkHttp would follow a 3xx
+ * and send the upgrade's headers, the token's subprotocol among them, to the redirect's target.
  */
 export function rnRelayOpener(name: string, WebSocketImpl?: RnWebSocketConstructor): RelaySocketOpener<RnWebSocket> {
   return (url, protocols, timeoutMs) =>
     new Promise<RnWebSocket>((resolve, reject) => {
       const token = tokenOf(protocols);
+      if (Platform.OS === 'android' && RelaySocket?.noRedirects() !== true) {
+        reject(new Error(t.relayRedirectGuard));
+        return;
+      }
       const Impl = WebSocketImpl ?? (globalThis.WebSocket as unknown as RnWebSocketConstructor);
       let ws: RnWebSocket;
       try {
