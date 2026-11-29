@@ -2,6 +2,70 @@
 
 ## Unreleased
 
+## 0.38.0
+
+What's new:
+- **The md-runbook app reaches an ops host with no open port,** on iOS, Android and the web. See
+  [Through a relay](docs/app.md#through-a-relay-an-ops-host-that-only-dials-out).
+- **The app's Sign and Co-sign follow the 0.37.0 review fixes.**
+- **Windows:** `md-runbook relay-connect` as a `ProxyCommand` is now tested in CI.
+
+### App: hosts behind a relay
+
+- **Through a relay.** A host's **Through a relay** and **Name at the relay** reach an ops host
+  that only dials out.
+  - The web app connects to `/v1/connect`; phones use a WebSocket stream of their own.
+  - Relays are tried in order, refusals are in plain words, and nothing is retried once connected.
+  - A relay host is never dialled over plain TCP.
+- **Relays** in Hosts & settings, on phones too: up to 2, a token per relay in secure storage.
+  - Each token is kept for its relay's address, so a changed address never gets the old token.
+  - The single relay of earlier versions moves over by itself.
+  - Phones need `wss://` relays: a plain `ws://` relay is refused.
+- **Pairing hands on your relays and the hosts behind them.**
+  - Each relay host's key has its own switch. It is on by default only when all of these hold:
+    - the code was scanned with Relays → **Pair with another device**;
+    - the host is new, and joins no group of yours;
+    - your relays and their tokens don't change.
+  - Any other scan, and any link, ticks nothing. Other hosts' keys stay opt-in.
+  - Each host shows its fingerprint, and a host that joins one of your groups is named.
+  - A list with two hosts of the same name is refused.
+  - The pairing code hides when the app leaves the front, and can't be captured on phones.
+- **Import hosts → Use the relay at X** adds X as your second relay, or says first that it
+  replaces it. Your first relay and its token stay.
+- **Upgrade:** update the apps before you share relay hosts. An older app adds them as direct
+  hosts, which then fail to connect.
+- A web app on another origin than the relay needs that origin in `RELAY_ORIGINS`.
+
+### App: Sign and Co-sign
+
+- **Signing again built on an unchecked signature.** Before, the app's **Sign Runbook** kept an
+  old signature's name, version, scopes and patterns as they were. Now:
+  - it keeps them only from a signature that checks out, by the app's key or a trusted signer;
+  - in a team library, that signature must also be this runbook's. Its name fits the path. It
+    isn't older than the library's copy, or than a version seen there;
+  - otherwise it says why and asks as on a first signing, or offers **Sign as new**.
+- **The app's Co-sign didn't check the signature it co-signs.** Now **Co-sign Runbook**:
+  - needs a signature that checks out the same way;
+  - names only the signers it checked, and shows the scopes, the patterns and every block in full;
+  - leaves out co-signatures that don't verify, and keeps genuine ones by keys not trusted here.
+- **Upgrade:** a reviewer co-signing in the app needs the author's key under Trusted signers.
+
+### Windows: relay-connect
+
+- `md-runbook relay-connect` as an ssh `ProxyCommand` is now tested in CI with Windows' own
+  OpenSSH.
+  - `ProxyCommand cmd /d /c md-runbook relay-connect …` works, and so do `node.exe` with `cli.js`.
+  - A bare `md-runbook` doesn't start there: ssh starts no shell. The docs and `--help` say so.
+- Prefer `cmd /d /c`: with `node.exe` first, the relay logs each session end as `client closed
+  1006`.
+
+### From the threat-model check (0 high, 1 medium, 7 low)
+
+- Only a code scanned from **Pair with another device** counts as your other device (the medium).
+- A pairing that changes a relay's token is shown as a change, and ticks no key.
+- On Android, the relay connection never follows a redirect, which would carry the token on.
+- The CI-only relay probe can't be in a release build.
+
 ## 0.37.0
 
 What's new:
