@@ -19,7 +19,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SharedHost, groupJoins, importHosts, sharedHosts } from '../hosts/share';
-import { useHosts } from '../hosts/store';
+import { useHosts, useHostsLoaded } from '../hosts/store';
 import { t } from '../i18n';
 import { decodePairing, encodePairing, pairingLink } from '../pairing/payload';
 import { capturePairingFragment, clearPendingPairing, pairingFragmentInRoute, pendingPairing } from '../pairing/pending';
@@ -327,6 +327,8 @@ export function PairScreen() {
   // need your tick. The other hosts' keys stay opt-in, as in Import hosts. Entries, not names:
   // each is the very object importHosts adds.
   const fromCode = pending?.source === 'code';
+  // Before your hosts are read, no group of yours is known: nothing is ticked yet.
+  const hostsLoaded = useHostsLoaded();
   const isFresh = (h: SharedHost): boolean => !have.has(h.name.toLowerCase());
   const relayKeyed = hosts.flatMap((h, i) => (isFresh(h) && h.via === 'relay' && h.hostKey ? [i] : []));
   const otherKeyed = hosts.filter((h) => isFresh(h) && h.via !== 'relay' && h.hostKey);
@@ -334,6 +336,7 @@ export function PairScreen() {
   const notTicked = (i: number): string | undefined | null => {
     const h = hosts[i]!;
     if (!fromCode) return t.pairKeyNotTicked.link;
+    if (!hostsLoaded) return null;
     if (joins.has(h.name)) return t.pairKeyNotTicked.joins(joins.get(h.name)!);
     if (current === null) return null;
     return replaces ? t.pairKeyNotTicked.relays : undefined;

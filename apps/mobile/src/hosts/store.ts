@@ -42,6 +42,8 @@ export interface HostMessages {
 const KEY = 'hosts.v1';
 let hosts: readonly Host[] = [];
 let loaded: Promise<void> | undefined;
+/** The saved hosts have been read (until then an empty list says nothing). */
+let ready = false;
 const listeners = new Set<() => void>();
 
 const isHost = (v: unknown): v is Host => {
@@ -64,7 +66,9 @@ const isHostList = (v: unknown): v is Host[] => Array.isArray(v) && v.every(isHo
 /** Read the saved hosts once (later calls return the same promise). */
 export function loadHosts(): Promise<void> {
   loaded ??= getJson(KEY, isHostList).then((saved) => {
+    ready = true;
     if (saved) publish(saved, false);
+    else listeners.forEach((l) => l());
   });
   return loaded;
 }
@@ -86,7 +90,8 @@ export function validateHost(input: HostInput, messages: HostMessages): string[]
   return errors;
 }
 
-const clean = (input: HostInput): HostInput => ({
+/** A host as it is stored: trimmed, no empty group, a relay name only with the relay route. */
+export const cleanHost = (input: HostInput): HostInput => ({
   name: input.name.trim(),
   hostname: input.hostname.trim(),
   port: input.port,
@@ -96,7 +101,7 @@ const clean = (input: HostInput): HostInput => ({
 });
 
 export function addHost(input: HostInput): Host {
-  const h: Host = { id: `h${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`, ...clean(input) };
+  const h: Host = { id: `h${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`, ...cleanHost(input) };
   publish([...hosts, h]);
   return h;
 }
@@ -108,7 +113,7 @@ export function addHost(input: HostInput): Host {
 export function updateHost(id: string, input: HostInput): Host | undefined {
   const old = hosts.find((h) => h.id === id);
   if (!old) return undefined;
-  const next = clean(input);
+  const next = cleanHost(input);
   const sameServer = next.hostname === old.hostname && next.port === old.port;
   // Another address may be another server: its key and what it runs are learnt again.
   const h: Host = {
@@ -150,6 +155,11 @@ export function useHosts(): readonly Host[] {
   return useSyncExternalStore(subscribe, () => hosts);
 }
 
+/** Whether the saved hosts have been read: a screen that compares with them waits for it. */
+export function useHostsLoaded(): boolean {
+  return useSyncExternalStore(subscribe, () => ready);
+}
+
 /** `user@host` or `user@host:port` when the port is not 22 (the pin's name, also through a relay). */
 export function hostLabel(h: Host): string {
   return `${h.username}@${h.hostname}${h.port === 22 ? '' : `:${h.port}`}`;
@@ -159,5 +169,6 @@ export function hostLabel(h: Host): string {
 export function resetHosts(): void {
   hosts = [];
   loaded = undefined;
+  ready = false;
   listeners.forEach((l) => l());
 }

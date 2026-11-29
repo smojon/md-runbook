@@ -93,6 +93,8 @@ beforeEach(async () => {
   // Tokens by place (before) and by address (now): the secure-store mock lives for the whole file.
   for (const k of ['relay.token', 'relay.token.2', ...USED_RELAYS.map(tokenKeyFor)]) await SecureStore.deleteItemAsync(k);
   resetHosts();
+  // As the app does at start (app/_layout.tsx): the pairing screen waits for your hosts.
+  await loadHosts();
   resetSameOriginRelay();
   clearPendingPairing();
 });
@@ -129,6 +131,7 @@ describe('a host behind a relay', () => {
   it('loads saved relay hosts; a saved host with another route, or without its name, is not taken', async () => {
     const saved = [{ id: 'a', ...ops }];
     await AsyncStorage.setItem('hosts.v1', JSON.stringify(saved));
+    resetHosts();
     await loadHosts();
     expect(getHost('a')).toMatchObject({ via: 'relay', relayName: 'prod-eu' });
     for (const bad of [
@@ -415,6 +418,41 @@ describe('sharing and pairing carry the route', () => {
     await waitFor(() => expect(screen.getByTestId('pair-done')).toBeTruthy());
     expect(getHosts().find((h) => h.name === 'ops-join')?.hostKey).toBe(KEY);
     expect(getHosts().find((h) => h.name === 'ops-prod')?.hostKey).toBe('ecdsa-sha2-nistp256 AAAAplain=');
+  });
+
+  it('a list is read as it will be stored: " prod" joins your prod, " db" is the db you have', async () => {
+    addHost({ ...web1, name: 'db', group: 'prod' });
+    const spaced = { ...ops, name: ' ops-x ', relayName: ' join ', group: ' prod ', hostKey: KEY };
+    expect(readHosts(JSON.stringify({ format: 'md-runbook hosts v1', hosts: [spaced] }))).toEqual({
+      hosts: [{ ...ops, name: 'ops-x', relayName: 'join', group: 'prod', hostKey: KEY }],
+    });
+    const again = { ...web1, name: ' db ', hostKey: KEY };
+    setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [spaced, again] }), 'code');
+    await render(<PairScreen />);
+    await waitFor(() => expect(screen.getByTestId('pair-not-ticked-ops-x')).toHaveTextContent(t.pairKeyNotTicked.joins('prod')));
+    expect(screen.getByTestId('pair-trust-key-ops-x').props.accessibilityState).toMatchObject({ checked: false });
+    // " db" is the db you have: shown as skipped, not added a second time.
+    expect(screen.getByText(/db: deploy@web1\.example\.net/)).toHaveTextContent(/you have one of that name/);
+    await act(async () => {
+      await fireEvent.press(screen.getByTestId('pair-go'));
+    });
+    await waitFor(() => expect(screen.getByTestId('pair-done')).toBeTruthy());
+    expect(getHosts().map((h) => [h.name, h.group, h.hostKey])).toEqual([
+      ['db', 'prod', undefined],
+      ['ops-x', 'prod', undefined],
+    ]);
+  });
+
+  it('nothing is ticked before your hosts are read (no group of yours is known yet)', async () => {
+    resetHosts();
+    setPendingPairing(encodePairing({ relay: 'wss://r1.example.net', token: TOKEN, hosts: [{ ...ops, hostKey: KEY }] }), 'code');
+    await render(<PairScreen />);
+    await waitFor(() => expect(screen.getByTestId('pair-trust-key-ops-prod')).toBeTruthy());
+    expect(screen.getByTestId('pair-trust-key-ops-prod').props.accessibilityState).toMatchObject({ checked: false });
+    await act(async () => {
+      await loadHosts();
+    });
+    await waitFor(() => expect(screen.getByTestId('pair-trust-key-ops-prod').props.accessibilityState).toMatchObject({ checked: true }));
   });
 
   it('a code that changes the relays set up here: no relay host’s key ticked by default', async () => {

@@ -7,7 +7,7 @@
  * (`mdrunbook://hosts?h=…`, the list packed as in runbook links), which a QR code can carry.
  */
 import { packText, unpackText } from '@md-runbook/core/runbookLink';
-import { Host, HostInput, addHost, getHosts, pinHostKey, validateHost } from './store';
+import { Host, HostInput, addHost, cleanHost, getHosts, pinHostKey, validateHost } from './store';
 import { t } from '../i18n';
 import { relayUrlProblem } from '../ssh/relaySettings';
 
@@ -47,14 +47,16 @@ export function hostsLink(hosts: readonly Host[], withKeys: boolean, relay?: str
 /**
  * A shared list's hosts, each checked as the form checks a typed host; the reason when one isn't.
  * Two hosts of one name (whatever the case) are refused: the app keeps hosts by name, so the
- * second could stand in for the first (its key, its route) where it is shown or trusted.
+ * second could stand in for the first (its key, its route) where it is shown or trusted. Each
+ * comes back as it will be stored (cleanHost: trimmed, no empty group), so every comparison (a
+ * name you have, a group it joins) sees what is saved.
  */
 export function readHostList(list: readonly unknown[]): { hosts: SharedHost[] } | { error: string } {
   const hosts: SharedHost[] = [];
   const names = new Set<string>();
   for (const e of list) {
     const x = (typeof e === 'object' && e !== null ? e : {}) as Record<string, unknown>;
-    const host: SharedHost = {
+    const sent: SharedHost = {
       name: String(x.name ?? ''),
       hostname: String(x.hostname ?? ''),
       port: typeof x.port === 'number' ? x.port : NaN,
@@ -64,10 +66,11 @@ export function readHostList(list: readonly unknown[]): { hosts: SharedHost[] } 
       ...(typeof x.hostKey === 'string' && /^[\w-]+ [A-Za-z0-9+/=]+$/.test(x.hostKey) ? { hostKey: x.hostKey } : {}),
     };
     // Another way to reach it (a newer app's) is not taken as a direct address.
-    if (x.via !== undefined && x.via !== 'relay') return { error: t.hostsBadEntry(host.name || '?') };
-    if (validateHost(host, t.hostErrors).length > 0) return { error: t.hostsBadEntry(host.name || '?') };
-    if (names.has(host.name.trim().toLowerCase())) return { error: t.hostsTwice(host.name.trim()) };
-    names.add(host.name.trim().toLowerCase());
+    if (x.via !== undefined && x.via !== 'relay') return { error: t.hostsBadEntry(sent.name.trim() || '?') };
+    if (validateHost(sent, t.hostErrors).length > 0) return { error: t.hostsBadEntry(sent.name.trim() || '?') };
+    const host: SharedHost = { ...cleanHost(sent), ...(sent.hostKey ? { hostKey: sent.hostKey } : {}) };
+    if (names.has(host.name.toLowerCase())) return { error: t.hostsTwice(host.name) };
+    names.add(host.name.toLowerCase());
     hosts.push(host);
   }
   return { hosts };
