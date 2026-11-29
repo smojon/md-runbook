@@ -291,6 +291,13 @@ const ALICE_SIG =
   'U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgrEIpcytnDaD4B1YaMbDblvMwxDMeA4ToVX1VKwvfseoAAAAKbWQtcnVuYm9vawAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gtZWQyNTUxOQAAAEAlVum4JJ/op26+vdV5QZGTGo2KTazmba9a33Fn4AWxoiNdfHmL81PhuTaAMjAkr3Co+3DsxVx169Lh0L/Zqm8C';
 const BOB_SIG =
   'U1NIU0lHAAAAAQAAAGgAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAAhuaXN0cDI1NgAAAEEEUsfDx4gC+cMmjdI5EwTgKcLAxEhpgO0vxy8rHWPi7vX2AFoJd7S9i7tDw7L9gLWBbHTGsK8aw3khYB8p0XzOOQAAAAptZC1ydW5ib29rAAAAAAAAAAZzaGE1MTIAAABjAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAABIAAAAICw5UaaMVcVQ+sQIlO6xqM1E4IMwlP4Sf8gH0UHrvbGSAAAAIGKl9P6W9V6ZkWxXlKjSNrmctM3Yg+sjfhPKKqv6bllc';
+/** alice's signature with its last byte changed: no key made it. */
+const DAMAGED_SIG = ((b: Buffer) => {
+  b[b.length - 1] = b[b.length - 1]! ^ 1;
+  return b.toString('base64');
+})(Buffer.from(ALICE_SIG, 'base64'));
+/** bob's key as ssh-keygen -l showed it. */
+const BOB_FINGERPRINT = 'SHA256:8N6pAF1xz8Y20RcnlJlBchTvUj2sq/5kjI76IYx/YmA';
 const teamManifest = (meta: { scopes?: string[]; patterns?: Record<string, string> } = {}): string => {
   const built = buildManifest(TEAM_RB, { name: 'ops/restart-api', version: 3, scopes: ['prod'], patterns: { NS: '[a-z-]+' }, ...meta });
   if ('errors' in built) throw new Error(built.errors.join('; '));
@@ -448,23 +455,46 @@ describe('signing again and co-signing build only on a trusted signature (as the
     expect(cosignRefusedText({ ok: false, why: 'cantCheck' })).toBe('Can’t co-sign: this device can’t check its signature.');
   });
 
-  it('co-signing drops co-signatures that don’t check out', async () => {
-    const carol = withSignature(TEAM_RB, {
+  it('co-signing keeps a sound co-signature by a key not trusted here, and leaves out a bad one', async () => {
+    // carol: bob's genuine signature (its own key checks it), bob not trusted here; carol2: alice's, damaged.
+    const text = withSignature(TEAM_RB, {
       ...readSignature(teamSigned())!,
       cosigners: [
         { signer: 'carol@example.net', signed: '2026-11-28', signature: BOB_SIG },
-        { signer: 'bob@example.net', signed: '2026-11-28', signature: BOB_SIG },
+        { signer: 'carol2@example.net', signed: '2026-11-28', signature: DAMAGED_SIG },
       ],
     });
-    const c = await cosignTrusted(carol, team(ALICE, BOB));
-    expect('signatures' in c && c.signatures.map((x) => [x.signer, x.verified])).toEqual([
-      ['alice@example.net', true],
-      ['carol@example.net', false],
-      ['bob@example.net', true],
+    const c = await cosignTrusted(text, team(ALICE));
+    expect('signatures' in c && c.signatures.map((x) => [x.signer, x.verified, x.sound])).toEqual([
+      ['alice@example.net', true, true],
+      ['carol@example.net', false, true],
+      ['carol2@example.net', false, false],
     ]);
-    const co = await cosignRunbook(carol, 'reviewer@example.net', mockKey!, team(ALICE, BOB));
+    expect('signatures' in c && c.signatures[1]!.fingerprint).toBe(BOB_FINGERPRINT);
+    const co = await cosignRunbook(text, 'bob@example.net', mockKey!, team(ALICE));
     if (!co.ok) throw new Error(co.errors.join('; '));
-    expect(readSignature(co.text)!.cosigners?.map((x) => x.signer)).toEqual(['bob@example.net', 'reviewer@example.net']);
+    const block = readSignature(co.text)!;
+    expect([block.signer, ...(block.cosigners ?? []).map((x) => x.signer)]).toEqual([
+      'alice@example.net',
+      'carol@example.net',
+      'bob@example.net',
+    ]);
+    expect(block.cosigners?.[0]?.signature).toBe(BOB_SIG);
+    // A co-signature this device can't check is kept too.
+    const failing = {
+      digest: (a: AlgorithmIdentifier, d: BufferSource) => globalThis.crypto.subtle.digest(a, d),
+      importKey: async (...args: unknown[]) => {
+        if ((args[2] as { name: string }).name === 'ECDSA') throw Object.assign(new Error('no'), { name: 'NotSupportedError' });
+        return (globalThis.crypto.subtle.importKey as (...a: unknown[]) => Promise<CryptoKey>)(...args);
+      },
+      verify: globalThis.crypto.subtle.verify.bind(globalThis.crypto.subtle),
+    } as unknown as SubtleCrypto;
+    const d = await cosignTrusted(text, { ...team(ALICE), subtle: failing });
+    expect('signatures' in d && d.signatures.map((x) => [x.signer, x.sound])).toEqual([
+      ['alice@example.net', true],
+      ['carol@example.net', true],
+      ['carol2@example.net', false],
+    ]);
   });
 
   it('co-signing: refused unless a signature checks out; added to a trusted signer’s', async () => {
@@ -565,13 +595,16 @@ describe('signing again and co-signing in the app (the screen)', () => {
 });
 
 describe('the co-sign card names only the signatures that checked out', () => {
-  it('a key trusted for a pattern of names shows its fingerprint; a co-signature not checked is named, and left out', async () => {
-    // A key line for every name at example.net (alice's key); carol's line carries another key's signature.
+  it('a key trusted for a pattern of names shows its fingerprint; one not checked here is kept and named with its key; a bad one is left out', async () => {
+    // A key line for every name at example.net (alice's key); carol's line carries bob's genuine signature, carol2's a damaged one.
     addSigners(ALICE.replace('alice@example.net', '*@example.net'));
     setSignerName('reviewer@example.net');
     const text = withSignature(TEAM_RB, {
       ...readSignature(teamSigned())!,
-      cosigners: [{ signer: 'carol@example.net', signed: '2026-11-28', signature: BOB_SIG }],
+      cosigners: [
+        { signer: 'carol@example.net', signed: '2026-11-28', signature: BOB_SIG },
+        { signer: 'carol2@example.net', signed: '2026-11-28', signature: DAMAGED_SIG },
+      ],
     });
     const r = addRunbook('restart-api.md', text);
     await render(<RunbookView id={r.id} />);
@@ -588,13 +621,14 @@ describe('the co-sign card names only the signatures that checked out', () => {
       ),
     );
     expect(screen.getByTestId('cosign-wildcard')).toBeTruthy();
-    expect(screen.getByTestId('cosign-unchecked').props.children).toBe(
-      'Not checked here: carol@example.net. Co-signatures not checked are left out when you co-sign.',
-    );
+    expect(screen.getByTestId('cosign-unchecked').props.children).toBe(`Not checked here: carol@example.net (key ${BOB_FINGERPRINT}).`);
+    expect(screen.getByTestId('cosign-bad').props.children).toBe('Not valid: carol2@example.net. Left out when you co-sign.');
     await act(async () => {
       fireEvent.press(screen.getByTestId('sign-go'));
     });
-    await waitFor(() => expect(readSignature(getRunbook(r.id)!.text)?.cosigners?.map((c) => c.signer)).toEqual(['reviewer@example.net']));
+    await waitFor(() =>
+      expect(readSignature(getRunbook(r.id)!.text)?.cosigners?.map((c) => c.signer)).toEqual(['carol@example.net', 'reviewer@example.net']),
+    );
   });
 });
 

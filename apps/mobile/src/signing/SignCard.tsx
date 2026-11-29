@@ -200,14 +200,24 @@ export function SignCard({
                 .join(', '),
             )}
           </Text>
-          {request.signatures.some((c) => !c.verified) ? (
+          {request.signatures.some((c) => !c.verified && c.sound) ? (
             <Text testID="cosign-unchecked" style={styles.warning}>
               {t.cosignNotChecked(
                 request.signatures
-                  .filter((c) => !c.verified)
+                  .filter((c) => !c.verified && c.sound)
+                  .map((c) => t.sigSigner(shownName(c.signer), c.fingerprint))
+                  .join(', '),
+              )}
+            </Text>
+          ) : null}
+          {request.signatures.some((c) => !c.sound) ? (
+            <Text testID="cosign-bad" style={styles.warning}>
+              {t.cosignBad(
+                request.signatures
+                  .filter((c) => !c.sound)
                   .map((c) => shownName(c.signer))
                   .join(', '),
-                request.signatures.slice(1).some((c) => !c.verified),
+                request.signatures.slice(1).some((c) => !c.sound),
               )}
             </Text>
           ) : null}

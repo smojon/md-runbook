@@ -36,7 +36,7 @@ import {
 } from '@md-runbook/core/signing';
 import { signSshsig } from '@md-runbook/ssh';
 import { AllowedSigner, SignerCheck, checkOne } from './trust';
-import { CannotCheck, parseSshsig, verifySshsig } from './verify';
+import { CannotCheck, keyFingerprint, parseSshsig, verifySshsig } from './verify';
 
 /** What an old signature block is checked with before signing again or co-signing builds on it. */
 export interface SignTrust {
@@ -78,6 +78,14 @@ export interface SignatureCheck {
   mine: boolean;
   check?: SignerCheck;
   cantCheck: boolean;
+  /**
+   * Not verified here, but not bad either: it checks out by the key it names (only that key isn't
+   * trusted here), or this device can't check it. Co-signing keeps it; a bad one (malformed,
+   * another namespace or manifest, not made by the key it names) is left out.
+   */
+  sound: boolean;
+  /** The key it names (`SHA256:…`), for one not verified here. */
+  fingerprint?: string;
 }
 
 /**
@@ -115,18 +123,31 @@ async function checkSignature(
   subtle: SubtleCrypto,
 ): Promise<SignatureCheck> {
   const s = parseSshsig(signature);
+  /** Not verified here: whether it checks out by the key it names itself (an SSHSIG carries its key). */
+  const unverified = async (cantCheck: boolean): Promise<SignatureCheck> => {
+    let sound = cantCheck;
+    if (!cantCheck) {
+      try {
+        sound = await verifySshsig(signature, manifest, SIGNATURE_NAMESPACE, subtle);
+      } catch (e) {
+        sound = e instanceof CannotCheck;
+      }
+    }
+    return { signer, verified: false, mine: false, cantCheck, sound, ...(s ? { fingerprint: keyFingerprint(s.publicKey) } : {}) };
+  };
   if (trust.ownKey && s && sameBytes(s.publicKey, trust.ownKey)) {
     try {
-      const ok = await verifySshsig(signature, manifest, SIGNATURE_NAMESPACE, subtle);
-      return { signer, verified: ok, mine: ok, cantCheck: false };
+      if (await verifySshsig(signature, manifest, SIGNATURE_NAMESPACE, subtle))
+        return { signer, verified: true, mine: true, cantCheck: false, sound: true };
+      return unverified(false);
     } catch (e) {
-      return { signer, verified: false, mine: false, cantCheck: e instanceof CannotCheck };
+      return unverified(e instanceof CannotCheck);
     }
   }
   const r = await checkOne(signer, signature, manifest, trust.keys, subtle, trust.now ?? Date.now());
   return r.result === 'verified'
-    ? { signer, verified: true, mine: false, check: r.check, cantCheck: false }
-    : { signer, verified: false, mine: false, cantCheck: r.result === 'unknown' && r.cantCheck === true };
+    ? { signer, verified: true, mine: false, check: r.check, cantCheck: false, sound: true }
+    : unverified(r.result === 'unknown' && r.cantCheck === true);
 }
 
 /** The old signature block's worth for signing again and co-signing (undefined: there is none). */
@@ -370,8 +391,9 @@ export async function cosignTrusted(
 
 /**
  * The runbook with this signer's signature added to the manifest as it is (an earlier one of
- * theirs replaced), when its signature checks out (cosignTrusted). Co-signatures that don't check
- * out here are dropped: the block then names only signers the reviewer's app vouched for.
+ * theirs replaced), when its signature checks out (cosignTrusted). Bad co-signatures are left out
+ * (SignatureCheck.sound); one by a key not trusted here, or that this device can't check, is kept:
+ * it may be a teammate's the gate trusts.
  * `reviewed`: the manifest the reviewer was shown; another one is refused (re-signed meanwhile)
  * rather than signed unseen.
  */
@@ -388,7 +410,7 @@ export async function cosignRunbook(
   if (reviewed !== undefined && c.block.manifest !== reviewed) return { ok: false, errors: ['other'] };
   const signature = await signSshsig(key, c.block.manifest);
   const cosigners = [
-    ...(c.block.cosigners ?? []).filter((x, i) => c.signatures[i + 1]?.verified === true && x.signer !== signerLabel(signer)),
+    ...(c.block.cosigners ?? []).filter((x, i) => c.signatures[i + 1]?.sound === true && x.signer !== signerLabel(signer)),
     { signer, signed: today(now), signature },
   ];
   const block = { ...c.block, cosigners };

@@ -354,8 +354,8 @@ const en = {
   /** Co-sign: the signatures that checked out (names), and those that didn't. */
   cosignChecked: (signers: string) => `Signature checked: ${signers}.`,
   cosignByThisApp: (signer: string) => `${signer} (this app’s key)`,
-  cosignNotChecked: (signers: string, leftOut: boolean) =>
-    `Not checked here: ${signers}.${leftOut ? ' Co-signatures not checked are left out when you co-sign.' : ''}`,
+  cosignNotChecked: (signers: string) => `Not checked here: ${signers}.`,
+  cosignBad: (signers: string, leftOut: boolean) => `Not valid: ${signers}.${leftOut ? ' Left out when you co-sign.' : ''}`,
   cosignWildcard: 'A key that may sign under other names too: check its fingerprint.',
   cosignRefused: (why: string) => `Can’t co-sign: ${why}.`,
   /** Signed elsewhere: another device's key, a teammate's. */
