@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.39.0
+
+What's new:
+- **A reinstall on iPhone starts without old secrets,** and **Forget relays and keys** clears
+  them on purpose. See [App: secrets after a reinstall](#app-secrets-after-a-reinstall).
+- **The web container can limit where the page connects:** `MD_RUNBOOK_CONNECT_SRC`.
+- **CI:** a failed Android device flow gets one more try, alone, as on iOS.
+
 ### Web container: where the page may connect
 
 - **`MD_RUNBOOK_CONNECT_SRC`** limits where script on the page may send the stored tokens.
