@@ -23,6 +23,8 @@ Released with md-runbook as `ghcr.io/smojon/md-runbook-web:VERSION`, for amd64 a
     It also holds stored secrets (`${secret:NAME}`) and the assistant's API key.
   - Also there: an SSH key made by an earlier version, until the user replaces it.
   - The relay on the same origin, under `/v1/`, is fine: it is part of the app.
+  - To limit where script on the page can send these tokens, set `MD_RUNBOOK_CONNECT_SRC`
+    ([where the page may connect](#where-the-page-may-connect)).
 - **Runbook links** work as on Pages: `https://<your domain>/open?url=…&host=…` opens the runbook
   in the app ([runbook links](../../docs/switching.md#runbook-links)). The browser downloads the
   runbook, so its server must allow your origin (CORS), or serve it from the same origin.
@@ -33,8 +35,9 @@ Released with md-runbook as `ghcr.io/smojon/md-runbook-web:VERSION`, for amd64 a
 
 ## Settings
 
-Two environment variables. When the container starts, they are written to `/config.json`, which
-the app reads when it loads.
+Three environment variables. When the container starts, the first two are written to
+`/config.json`, which the app reads when it loads. The third goes into the page's
+Content-Security-Policy header.
 
 The file is in `/tmp`, so the container stays read-only. It holds nothing secret: anyone who can
 reach the web app can read it, and it never holds a token.
@@ -43,6 +46,7 @@ reach the web app can read it, and it never holds a token.
 |---|---|---|
 | `MD_RUNBOOK_PUBLIC_URL` | none: the address the page was opened from | The address users reach the web app at, such as `https://runbooks.example.net` or a tunnel's `https://….trycloudflare.com`. Share links, QR codes (Show QR Code, Share library) and pairing links start with it. `https` only (`http` only for `localhost` or `127.0.0.1`), with no query, fragment or `user@`. Users can override it under Hosts & settings → **Public address of this web app**. |
 | `MD_RUNBOOK_LIBRARY` | `/runbooks/` | The team library's folder on the web app's own address. With `/sop/`, the app lists the runbooks at `https://<your domain>/sop/`, and the container serves the folder mounted at `/usr/share/nginx/html/sop` with the library's rules ([below](#a-team-library)). A folder path: `/name/` or `/name/sub/`, no `..`, no hidden folders, and none of the app's own paths (`/_expo/`, `/assets/`, `/runbook/`, `/hosts/`). |
+| `MD_RUNBOOK_CONNECT_SRC` | none: any `https://` or `wss://` address | The only other addresses the page may connect to, besides its own, such as `wss://relay.example.net https://api.anthropic.com`. Space-separated `https://` or `wss://` origins ([below](#where-the-page-may-connect)). |
 
 An invalid value stops the container with a message saying why, rather than handing out links
 that lead nowhere. `/config.json` then looks like this:
@@ -53,6 +57,31 @@ that lead nowhere. `/config.json` then looks like this:
 
 Without the file (GitHub Pages, the development server), the app uses the page's own address and
 `/runbooks/`.
+
+### Where the page may connect
+
+`MD_RUNBOOK_CONNECT_SRC` sets the header's `connect-src`: the addresses the page's script may
+reach.
+
+- **Unset:** any `https://` or `wss://` address, as on GitHub Pages. Script injected into the page
+  could send the stored tokens anywhere.
+- **Set:** the app's own address and the listed origins only. Anything else is blocked by the
+  browser.
+- **List what your users use**, space-separated:
+  - relays on another address: `wss://relay.example.net` (this allows its `https://` too);
+  - a team library or library server on another address: `https://library.example.net`;
+  - runbook links, Open link and `runbook` cells: each runbook's server, such as
+    `https://raw.githubusercontent.com`;
+  - the assistant: `https://api.anthropic.com`.
+- **Not needed:** the app's own address. That covers `/config.json`, the library, and the relay
+  and library server under `/v1/`.
+  - With `MD_RUNBOOK_PUBLIC_URL`, its `wss://` address is added too, for older Safari.
+  - `'self'` alone allows the app's own address only.
+- **Each item** is `https://` or `wss://`, a host and an optional port.
+  - `https://*.example.net` allows its subdomains, but not `example.net` itself.
+  - No path, query, `http://`, `ws://` or `localhost`.
+  - Anything else stops the container with a message.
+- **Something blocked** fails as if its server were down. The browser's console names the address.
 
 A compose file with the web app, its library in `./sop` and the relay on the same address. A
 reverse proxy (Caddy here, or a tunnel) sends `/v1/` to the relay and the rest to the web app.
@@ -68,6 +97,7 @@ services:
     environment:
       MD_RUNBOOK_PUBLIC_URL: https://runbooks.example.net
       MD_RUNBOOK_LIBRARY: /sop/
+      MD_RUNBOOK_CONNECT_SRC: https://api.anthropic.com   # the relay and library: on its own address
     volumes:
       - ./sop:/usr/share/nginx/html/sop:ro
     read_only: true

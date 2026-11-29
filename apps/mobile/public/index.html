@@ -15,6 +15,9 @@
       this machine (a relay on localhost, as the app allows).
       The web container (apps/web/nginx.conf) sends this policy as a header too, plus
       frame-ancestors 'none': change both together (the Web image workflow compares them).
+      The container may narrow its header's connect-src (MD_RUNBOOK_CONNECT_SRC). Browsers enforce
+      every policy a page has, header and meta alike (CSP Level 3, "The effect of multiple
+      policies"), so this tag stays broad for GitHub Pages and the narrower header still holds.
     -->
     <meta
       http-equiv="Content-Security-Policy"

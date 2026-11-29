@@ -20,8 +20,14 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Checks the settings (40-md-runbook-config.sh), with the runner's sh
+        run: sh apps/web/test-config.sh
       - name: Build the image
         run: docker build -t md-runbook-web -f apps/web/Dockerfile .
+      - name: Checks the settings again in the image (busybox), on the image's own script
+        run: |
+          docker run --rm --read-only --tmpfs /tmp --cap-drop ALL -v "$PWD/apps/web/test-config.sh:/test-config.sh:ro" \
+            --entrypoint sh md-runbook-web /test-config.sh /docker-entrypoint.d/40-md-runbook-config.sh
       - name: Serves the app, its routes and its bundles
         run: |
           docker run -d --name web -p 127.0.0.1:8080:8080 --read-only --tmpfs /tmp --cap-drop ALL md-runbook-web
@@ -101,7 +107,8 @@ jobs:
           curl -fsS http://127.0.0.1:8082/config.json | tee config-set.json
           jq -e '. == {"publicUrl": "https://runbooks.example.net", "library": "/sop/"}' config-set.json
           # Only the two settings: never a token or any other variable of the container.
-          ! grep -qi 'token\|do-not-leak' config-set.json
+          # (if, not !: bash -e doesn't stop on a failed ! command.)
+          if grep -qi 'token\|do-not-leak' config-set.json; then exit 1; fi
           # The library at /sop/, with the library's rules (JSON listing, hidden files 404).
           curl -fsS http://127.0.0.1:8082/sop/ | jq -e 'map(.name) | index("restart.md") != null'
           curl -fsS -D headers-sop.txt http://127.0.0.1:8082/sop/restart.md | grep -q '^# Restart'
@@ -118,9 +125,43 @@ jobs:
             set -e
             test "$code" != 0 && test "$code" != 124
           done
+      - name: Narrows the page's connect-src to MD_RUNBOOK_CONNECT_SRC, on every page
+        run: |
+          docker run -d --name web-csp -p 127.0.0.1:8083:8080 --read-only --tmpfs /tmp --cap-drop ALL \
+            -e MD_RUNBOOK_PUBLIC_URL=https://runbooks.example.net \
+            -e "MD_RUNBOOK_CONNECT_SRC=wss://relay.example.net https://*.example.org/" md-runbook-web
+          for _ in $(seq 1 20); do curl -fsS -o /dev/null http://127.0.0.1:8083/ && break; sleep 1; done
+          meta="$(tr '\n' ' ' < index.html | grep -o 'http-equiv="Content-Security-Policy"[[:space:]]*content="[^"]*"' | sed 's/.*content="//; s/"$//')"
+          # The meta tag's policy with only connect-src changed: 'self', the public address's wss
+          # (older Safari), the listed origins. No https: or wss: anywhere, no localhost.
+          narrowed="connect-src 'self' wss://runbooks.example.net wss://relay.example.net https://*.example.org;"
+          want="$(printf '%s' "$meta" | sed "s|connect-src [^;]*;|$narrowed|"); frame-ancestors 'none'"
+          test "$want" != "$meta; frame-ancestors 'none'"
+          # The pages (location = /index.html), and a file served as it is (the server's headers).
+          file="$(docker exec web-csp sh -c "find /usr/share/nginx/html -type f ! -name index.html ! -path '*/_expo/*' | head -1")"
+          file="${file#/usr/share/nginx/html}"
+          test -n "$file"
+          for page in / /index.html '/open?url=https%3A%2F%2Fexample.net%2Fr.md' /runbook/x "$file"; do
+            curl -fsS -o /dev/null -D csp.txt "http://127.0.0.1:8083$page"
+            csp="$(grep -i '^content-security-policy:' csp.txt | sed 's/^[^:]*: *//' | tr -d '\r')"
+            test "$csp" = "$want" || { echo "$page: $csp"; exit 1; }
+          done
+          # /config.json is as before: the setting is not in it.
+          curl -fsS http://127.0.0.1:8083/config.json | jq -e '. == {"publicUrl": "https://runbooks.example.net", "library": "/runbooks/"}'
+          # Not an https:// or wss:// origin, or anything that could add to the policy: stops the container.
+          for bad in 'MD_RUNBOOK_CONNECT_SRC=http://relay.example.net' 'MD_RUNBOOK_CONNECT_SRC=https://a.example.net/v1' \
+                     "MD_RUNBOOK_CONNECT_SRC='unsafe-inline'" 'MD_RUNBOOK_CONNECT_SRC=https://a.example.net; script-src *' \
+                     'MD_RUNBOOK_CONNECT_SRC=https://a.example.net" always; add_header X y'; do
+            set +e
+            timeout 30 docker run --rm --read-only --tmpfs /tmp --cap-drop ALL -e "$bad" md-runbook-web
+            code=$?
+            set -e
+            test "$code" != 0 && test "$code" != 124
+          done
       - name: Web server log
         if: always()
         run: |
           docker logs web || true
           docker logs web-lib || true
           docker logs web-config || true
+          docker logs web-csp || true

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Web container: where the page may connect
+
+- **`MD_RUNBOOK_CONNECT_SRC`** limits where script on the page may send the stored tokens.
+  - It lists the `https://` and `wss://` origins the page may reach, besides its own.
+  - Unset, nothing changes: any `https://` or `wss://` address, as before.
+  - An invalid item stops the container with a message.
+  - See [where the page may connect](apps/web/README.md#where-the-page-may-connect).
+
 ## 0.38.0
 
 What's new:

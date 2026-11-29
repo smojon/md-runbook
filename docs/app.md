@@ -751,7 +751,9 @@ the server may read. A file over 2 MB, or a redirect to another server, is not r
   key in the site's local storage. Any other site served from the same address could read that
   storage.
 - To host the web app yourself, use the container the release publishes
-  ([apps/web](../apps/web/README.md)).
+  ([apps/web](../apps/web/README.md)). Its settings are `MD_RUNBOOK_PUBLIC_URL`,
+  `MD_RUNBOOK_LIBRARY` and `MD_RUNBOOK_CONNECT_SRC`. The last one limits where the page may send
+  its tokens ([details](../apps/web/README.md#where-the-page-may-connect)).
 - Signed runbooks: no secret values in signed cells. Signing in the app doesn't check each
   command with `bash -n`, as VS Code and the command line do
   ([details](features/signed-runbooks.md)).
