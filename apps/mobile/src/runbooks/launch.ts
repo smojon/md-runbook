@@ -13,6 +13,7 @@ import { proposalOf } from '@md-runbook/core/proposal';
 import { parseFrontMatter } from '@md-runbook/core/secrets';
 import { signedStatus } from '@md-runbook/core/signing';
 import { refsOf } from './params';
+import { cellTitles } from './steps';
 import type { StepsRow } from './steps';
 import { lastRunContext, runContextText } from './runContext';
 
@@ -152,6 +153,7 @@ export function launchModel(s: LaunchSources): LaunchModel {
       if (r.state !== 'done') byHand.push({ index: r.index, ...step, label: r.detail ?? r.label });
     } else if (!rowOf.has(r.index)) rowOf.set(r.index, { ...step, label: r.label });
   }
+  const titles = cellTitles(cells);
   // Every cell Run all runs, a row in Steps or not (the setup, the ready check, the teardown).
   for (const i of s.cells) {
     const c = cells[i];
@@ -159,7 +161,7 @@ export function launchModel(s: LaunchSources): LaunchModel {
     // A runbook call's lines are values passed, not commands: only its `confirm` asks.
     const match = s.confirmation(shellKindForLanguage(c.languageId) ? c.value : '', c.meta.info);
     if (match === undefined) continue;
-    const row = rowOf.get(i) ?? { label: stepLabel(c.meta.info, c.value, c.languageId) };
+    const row = rowOf.get(i) ?? { label: stepLabel(c.meta.info, c.value, c.languageId, titles[i]) };
     risky.push({ index: i, ...row, match: match.trim(), ...preview(c.value) });
   }
   const time = runTime(s.estimateSteps);

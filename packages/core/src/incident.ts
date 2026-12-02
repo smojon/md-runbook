@@ -7,6 +7,7 @@
  */
 
 import { parseCellOptions } from './cellOptions';
+import { stepLeads } from './lead';
 import { CellMeta, isCodeMeta } from './model';
 import { stepNumbers } from './os';
 import { formatAttrs, formatLocalIso, parseAttrs } from './outputBlock';
@@ -152,10 +153,11 @@ export function buildTimeline(text: string): Timeline {
   const doc = parse(text);
   const options = doc.cells.map((c) => (isCodeMeta(c.meta) ? parseCellOptions(c.meta.info) : undefined));
   const steps = stepNumbers(doc.cells.map((c, i) => (isCodeMeta(c.meta) ? { kind: 'code' as const, os: options[i]?.os } : { kind: 'markup' as const })));
+  const leads = stepLeads(doc.cells.map((c, i) => ({ kind: c.kind, text: c.value, os: options[i]?.os })));
   for (const [i, cell] of doc.cells.entries()) {
     const step = steps[i];
     if (step === undefined || !isCodeMeta(cell.meta)) continue;
-    const label = options[i]?.name ?? cell.value.split(LINE_RE).find((l) => l.trim() !== '')?.trim() ?? `step ${step}`;
+    const label = options[i]?.name ?? leads[i] ?? cell.value.split(LINE_RE).find((l) => l.trim() !== '')?.trim() ?? `step ${step}`;
     const probe = usesProbe(cell.value);
     if (cell.output) {
       const e = event(cell.output.attrs, step, label, false, probe ? cell.output.text : undefined);

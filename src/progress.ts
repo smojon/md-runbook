@@ -7,7 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { Progress, checklist, computeProgress, formatLocalIso, isCodeMeta, nextUncheckedOffset, outputBlockAttrs, runbookEstimate } from '@md-runbook/core';
-import { PartEstimate, RunbookEstimate, finishTime, formatEstimate, formatTimeLeft, remaining, stepHeadings, stepLabel, withoutEstimate } from '@md-runbook/core/estimate';
+import { PartEstimate, RunbookEstimate, finishTime, formatEstimate, formatTimeLeft, remaining, StepTitle, shortLabel, stepLabel, stepTitles, withoutEstimate } from '@md-runbook/core/estimate';
 import { isManualMark } from '@md-runbook/core/progress';
 import { runProgressLine, stepFailed, unnumberedStep } from '@md-runbook/core/runStatus';
 import { parseCellOptions } from '@md-runbook/core/cellOptions';
@@ -86,15 +86,21 @@ function runningCell(nb: vscode.NotebookDocument): vscode.NotebookCell | undefin
   return nb.getCells().find((c) => runningSince(c) !== undefined);
 }
 
-/** The headings that name blocks without a name= (core stepHeadings): one per cell of `nb`. */
-export function notebookHeadings(nb: vscode.NotebookDocument): (string | undefined)[] {
-  return stepHeadings(nb.getCells().map((c) => ({ kind: c.kind === vscode.NotebookCellKind.Markup ? 'markup' : 'code', text: c.document.getText() })));
+/** What the text around blocks without a name= calls them (core stepTitles): one per cell of `nb`. */
+export function notebookTitles(nb: vscode.NotebookDocument): StepTitle[] {
+  return stepTitles(
+    nb.getCells().map((c) => {
+      const meta: unknown = c.metadata?.[META_KEY];
+      const text = c.document.getText();
+      return c.kind === vscode.NotebookCellKind.Markup ? { kind: 'markup', text } : { kind: 'code', text, ...(isCodeMeta(meta) ? { info: meta.info } : {}) };
+    }),
+  );
 }
 
-/** What to call the step of `cell`: its name=, its heading, its first line, else `cell N`. */
-export function labelOf(cell: vscode.NotebookCell, headings = notebookHeadings(cell.notebook)): string {
+/** What to call the step of `cell`: its name=, its 👇 line, its heading, its first line, else `cell N`. */
+export function labelOf(cell: vscode.NotebookCell, titles = notebookTitles(cell.notebook)): string {
   const meta: unknown = cell.metadata?.[META_KEY];
-  return stepLabel(isCodeMeta(meta) ? meta.info : '', cell.document.getText(), cell.document.languageId, headings[cell.index]) || `cell ${cell.index + 1}`;
+  return stepLabel(isCodeMeta(meta) ? meta.info : '', cell.document.getText(), cell.document.languageId, titles[cell.index]) || `cell ${cell.index + 1}`;
 }
 
 /**
@@ -114,9 +120,11 @@ export function progressStatus(nb: vscode.NotebookDocument, p: Progress = notebo
   if (running) {
     const step = p.stepOfCell[running.index];
     const where = step !== undefined ? undefined : unnumberedStep(cellPart(running), running.index + 1);
+    const titles = notebookTitles(nb);
+    const label = shortLabel(labelOf(running, titles), titles[running.index]);
     // The words of the CLI's pinned line and the app's run bar (core runProgressLine); `at least`
     // while steps without any estimate are still to do.
-    text = `$(sync~spin) ${runProgressLine({ ...(step !== undefined ? { step } : {}), ...(where ? { where } : {}), total: p.total, label: labelOf(running), estimate: e, open: p.pending }).text}`;
+    text = `$(sync~spin) ${runProgressLine({ ...(step !== undefined ? { step } : {}), ...(where ? { where } : {}), total: p.total, label, estimate: e, open: p.pending }).text}`;
   } else if (p.firstFailed) {
     text = `$(error) ${stepFailed(p.firstFailed.step, p.total)}`;
   } else if (p.pending === 0 && p.total > 0) {

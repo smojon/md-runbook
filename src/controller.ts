@@ -40,6 +40,7 @@ import { knownSecrets } from './knownSecrets';
 import { NOTEBOOK_TYPE } from './serializer';
 import { CellTranscript, startCellTranscript } from './transcript';
 import { setTaskBox } from './taskLists';
+import { notebookTitles } from './progress';
 import { pauseBefore, stepStarting } from './stepMarks';
 import { askOnCell } from './waiting';
 import { markQueued, unmarkQueued } from './runQueue';
@@ -181,12 +182,14 @@ function followRun(notebook: vscode.NotebookDocument, previous: vscode.NotebookC
   }
 }
 
-/** How a teardown cell is named in the offer: its name=, a call's section=, or its first line. */
+/** How a teardown cell is named in the offer: its name=, its 👇 line, a call's section=, or its first line. */
 function teardownLabel(cell: vscode.NotebookCell): string {
   const meta: unknown = cell.metadata?.[META_KEY];
   const info = isCodeMeta(meta) ? meta.info : '';
   const name = parseCellOptions(info).name;
   if (name) return name;
+  const lead = notebookTitles(cell.notebook)[cell.index]?.lead;
+  if (lead) return lead;
   if (isCallLanguage(cell.document.languageId)) {
     const call = parseCall(info, cell.document.getText());
     return call.sections[0] ?? call.src ?? 'the runbook call';

@@ -48,7 +48,7 @@ It needs Node.js 20 or newer and nothing else (one bundled file).
 | `--pdf FILE.pdf` | Also write the report as PDF (see [PDF](#pdf)). |
 | `--browser PATH` | The browser for `--pdf`. |
 | `--junit FILE.xml` | Also write a JUnit report, one test case per step, for your CI's test view. |
-| `--json FILE.json` | Also write the results as JSON: per step its number, line, status (`passed`, `failed`, `skipped`, `not run`), exit, message and (redacted) output; in a runbook with setup or teardown steps also each step's `part` and the run's `setup`. |
+| `--json FILE.json` | Also write the results as JSON: per step its number, line, status (`passed`, `failed`, `skipped`, `not run`), exit, message and (redacted) output, and its `label` when it has a `name=` or a 👇 line; in a runbook with setup or teardown steps also each step's `part` and the run's `setup`. |
 | `--transcript FILE` | Also append each step to `FILE` as it runs: the command, every output line (`\| ` stdout, `! ` stderr), exit and time, redacted ([Transcript](history.md#transcript)). Off unless given. |
 | `--param NAME=VALUE` | Value for `${param:NAME}` (repeatable). Without it, the front matter's default is used. |
 | `--input NAME=VALUE` | Value for `${input:NAME}` (repeatable). Without it, the environment variable `NAME`. |

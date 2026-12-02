@@ -78,6 +78,12 @@ describe('cli: reports', () => {
     assert.match(md, /^### r.md: 1\/3 steps passed/);
     assert.match(md, /`false \\| x`/);
   });
+
+  it('a 👇 line is the label people read; the JUnit name keeps the title', () => {
+    const s: StepResult = { ...steps[0]!, label: 'Say a | b' };
+    assert.ok(markdownSummary('r.md', [s]).includes('| Say a \\| b |'));
+    assert.match(junitReport('r.md', [s]), /name="Step 1: echo &lt;a&gt;"/);
+  });
 });
 
 describe('cli: PDF browser lookup', () => {
@@ -118,6 +124,13 @@ describe('cli: running a runbook', { skip: !hasBash && 'bash not installed' }, (
     assert.match(r.text, /<!-- md-runbook:output start exit=0 /);
     assert.match(r.text, /hello world \[REDACTED\]/);
     assert.doesNotMatch(r.text + r.printed, /tok-cli-12345/);
+  });
+
+  it('a 👇 line adds `label` and is printed; `title` stays the first command', async () => {
+    const r = await run('👇 **Say hello.**\n\n```bash\necho hi\n```\n\n```bash\necho plain\n```\n');
+    assert.deepEqual(r.steps.map((s) => [s.title, s.label]), [['echo hi', 'Say hello'], ['echo plain', undefined]]);
+    assert.match(r.printed, /▶ Step 1 [^\n]* · Say hello\n/);
+    await assert.rejects(run('👇 **List the files.**\n\n```bash\nrm -rf ./nothing-here-x\n```\n'), /List the files \(rm -rf \.\/nothing-here-x\): risky command/);
   });
 
   it('expect= and expect-not= compare with ${out:NAME} and ${param:NAME} values (issue #21)', async () => {

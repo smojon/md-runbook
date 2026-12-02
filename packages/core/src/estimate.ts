@@ -5,6 +5,7 @@
  */
 
 import { MAX_CALL_DEPTH, isCallLanguage, isDynamicSrc, parseCall } from './call';
+import { stepLeads } from './lead';
 import { locateCodeCells } from './locate';
 import { inSections, sectionHeadings } from './sections';
 import { parseCellOptions } from './cellOptions';
@@ -75,20 +76,44 @@ export function finishTime(e: { leftSeconds: number; unestimatedLeft?: number },
 const cut = (s: string): string => (s.length > 40 ? `${s.slice(0, 39)}…` : s);
 
 /**
- * What to call a step on a status line: its `name=`, a call's first section or src=, else the
- * heading it sits under when it's the only block there (`heading`, from stepHeadings), else the
- * block's first line (cut at 40 characters).
+ * What to call a step: its `name=`, the 👇 line right above it, a call's first section or src=,
+ * else the heading it sits under when it's the only block there, else the block's first line
+ * (both cut at 40 characters). `title` comes from stepTitles.
  */
-export function stepLabel(info: string, source: string, language: string, heading?: string): string {
+export function stepLabel(info: string, source: string, language: string, title?: StepTitle): string {
   const name = parseCellOptions(info).name;
   if (name) return name;
+  if (title?.lead) return title.lead;
   if (isCallLanguage(language)) {
     const call = parseCall(info, source);
     const what = call.sections[0] ?? call.src;
     if (what) return what;
   }
-  if (heading) return cut(heading);
+  if (title?.heading) return cut(title.heading);
   return cut(source.split(LINE_RE).find((l) => l.trim() !== '')?.trim() ?? '');
+}
+
+/** What the text around a block calls it, for a block without `name=`. */
+export interface StepTitle {
+  /** Its 👇 line (lead.ts). */
+  lead?: string;
+  /** The heading it alone sits under (stepHeadings). */
+  heading?: string;
+}
+
+/** A step's label for a line with little room (the status bar): cut at 40 characters when a 👇 line gave it. */
+export function shortLabel(label: string, title?: StepTitle): string {
+  return label === title?.lead ? cut(label) : label;
+}
+
+/** For each cell, what the text around it calls it: its 👇 line and its heading. */
+export function stepTitles(cells: readonly { kind: 'markup' | 'code'; text: string; info?: string }[]): StepTitle[] {
+  const headings = stepHeadings(cells);
+  const leads = stepLeads(cells.map((c) => ({ kind: c.kind, text: c.text, os: c.info ? parseCellOptions(c.info).os : undefined })));
+  return cells.map((_c, i) => ({
+    ...(leads[i] !== undefined ? { lead: leads[i] } : {}),
+    ...(headings[i] !== undefined ? { heading: headings[i] } : {}),
+  }));
 }
 
 /**

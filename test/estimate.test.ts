@@ -401,8 +401,8 @@ describe('status line helpers', () => {
     assert.equal(stepLabel('bash name="Push image"', 'docker push x', 'bash'), 'Push image');
     assert.equal(stepLabel('bash', '\n  kubectl rollout status deploy/api --timeout=10m --watch\n', 'bash'), 'kubectl rollout status deploy/api --tim…');
     assert.equal(stepLabel('runbook src=../lab.md section="Start the lab"', '', 'runbook'), 'Start the lab');
-    assert.equal(stepLabel('bash', 'systemctl restart api', 'bash', 'Restart the API'), 'Restart the API');
-    assert.equal(stepLabel('bash name=Go', 'x', 'bash', 'Restart the API'), 'Go');
+    assert.equal(stepLabel('bash', 'systemctl restart api', 'bash', { heading: 'Restart the API' }), 'Restart the API');
+    assert.equal(stepLabel('bash name=Go', 'x', 'bash', { heading: 'Restart the API', lead: 'Restart it' }), 'Go');
   });
 
   it('step headings: a ## heading names the only block under it', () => {

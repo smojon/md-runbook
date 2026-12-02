@@ -91,7 +91,7 @@ import {
   PreflightPart,
   StepNeed,
   StepsRow,
-  cellHeadings,
+  cellTitles,
   lastCodeCell,
   preflightParts,
   stepsRows,
@@ -193,11 +193,12 @@ function isTeardown(cell: ParsedCell | undefined): boolean {
   return !!cell && isCodeMeta(cell.meta) && parseCellOptions(cell.meta.info).part === 'teardown';
 }
 
-/** How a teardown step is named in the offer: its name=, a call's section=, or its first line. */
-function teardownLabel(cell: ParsedCell | undefined): string {
+/** How a teardown step is named in the offer: its name=, its 👇 line, a call's section=, or its first line. */
+function teardownLabel(cell: ParsedCell | undefined, lead?: string): string {
   if (!cell || !isCodeMeta(cell.meta)) return '?';
   const name = parseCellOptions(cell.meta.info).name;
   if (name) return name;
+  if (lead) return lead;
   if (isCallLanguage(cell.languageId)) {
     const call = parseCall(cell.meta.info, cell.value);
     return call.sections[0] ?? call.src ?? '?';
@@ -495,17 +496,17 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
     ),
     partStates,
   );
-  // The headings that name blocks without a name= (the only block under its heading).
-  const headings = useMemo(() => cellHeadings(cells), [cells]);
+  // What the text around blocks without a name= calls them (a 👇 line, a heading).
+  const titles = useMemo(() => cellTitles(cells), [cells]);
   // The block running now, named for the run bar and the slim bar pinned on top while it runs.
   const runningStep = useMemo((): RunningStep | undefined => {
     const c = runningAt !== undefined ? cells[runningAt] : undefined;
     if (runningAt === undefined || !c) return undefined;
     const label =
-      stepLabel(isCodeMeta(c.meta) ? c.meta.info : '', c.value, c.languageId, headings[runningAt]) || t.cellNumber(runningAt + 1);
+      stepLabel(isCodeMeta(c.meta) ? c.meta.info : '', c.value, c.languageId, titles[runningAt]) || t.cellNumber(runningAt + 1);
     const step = progress?.stepOfCell[runningAt];
     return { index: runningAt, label, ...(step !== undefined ? { step } : {}) };
-  }, [runningAt, cells, progress, headings]);
+  }, [runningAt, cells, progress, titles]);
   // The rail on the left: a tick per step where it is in the runbook, filled down to the run.
   const railTicks = useMemo((): RailTick[] => {
     if (!progress) return [];
@@ -516,10 +517,10 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
       const s = stepState(a?.exit, a?.lines !== undefined, a?.check);
       const state: RailState =
         runningAt === i ? 'running' : s === 'done' || s === 'skipped' ? 'done' : s === 'failed' ? 'failed' : 'pending';
-      const label = stepLabel(isCodeMeta(c.meta) ? c.meta.info : '', c.value, c.languageId, headings[i]);
+      const label = stepLabel(isCodeMeta(c.meta) ? c.meta.info : '', c.value, c.languageId, titles[i]);
       return [{ index: i, step, state, ...(label ? { label } : {}) }];
     });
-  }, [cells, progress, runningAt, headings]);
+  }, [cells, progress, runningAt, titles]);
   const railChapters = useMemo(
     (): RailChapter[] =>
       cells.flatMap((c, i) =>
@@ -1250,7 +1251,7 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
       if (!teardownDeclined.has(runbook.id) || q.askAgain) {
         const labels = [...q.cells, ...(q.call !== undefined ? [q.call] : [])]
           .filter((r) => partAt(r) === 'teardown')
-          .map((r) => teardownLabel(parsedCells[at(r)]));
+          .map((r) => teardownLabel(parsedCells[at(r)], cellTitles(parsedCells)[at(r)]?.lead));
         setTeardownOffer({ cell: upcoming, labels: [...new Set(labels)] });
         // Once the card is there: the step and its card in view.
         setTimeout(() => list.current?.scrollToIndex({ index: at(upcoming), viewPosition: 0 }), 100);
@@ -1318,7 +1319,7 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
     const step = p.stepOfCell[cellIndex];
     const c = parse(latest).cells[cellIndex];
     const label =
-      (c && c.kind === 'code' && stepLabel(isCodeMeta(c.meta) ? c.meta.info : '', c.value, c.languageId, headings[cellIndex])) ||
+      (c && c.kind === 'code' && stepLabel(isCodeMeta(c.meta) ? c.meta.info : '', c.value, c.languageId, titles[cellIndex])) ||
       t.cellNumber(cellIndex + 1);
     const body = t.stepStarted(step, p.total, cellIndex + 1, label);
     // On screen the notice says it; away, a notification (when they are on).
@@ -2453,7 +2454,7 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
   // the teardown offered, "100% · nothing left": right, the teardown isn't a step, but unclear).
   const stepName = (i: number): string => {
     const c = cells[i];
-    return (c && stepLabel(isCodeMeta(c.meta) ? c.meta.info : '', c.value, c.languageId, headings[i])) || t.cellNumber(i + 1);
+    return (c && stepLabel(isCodeMeta(c.meta) ? c.meta.info : '', c.value, c.languageId, titles[i])) || t.cellNumber(i + 1);
   };
   const waitingLine =
     manualAsk !== undefined
@@ -2569,7 +2570,7 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
     if (handedToCall.current || !progress) return undefined;
     const failed = progress.firstFailed;
     const c = failed ? cells[failed.cell] : undefined;
-    const label = failed && c && isCodeMeta(c.meta) ? stepLabel(c.meta.info, c.value, c.languageId, headings[failed.cell]) : '';
+    const label = failed && c && isCodeMeta(c.meta) ? stepLabel(c.meta.info, c.value, c.languageId, titles[failed.cell]) : '';
     // A notification is read out as often as it is looked at: `Step 2 of 3 failed`.
     const headline = spokenSteps(runHeadline(progress));
     const body = failed && label ? t.notifyFailedStep(headline, label) : headline;

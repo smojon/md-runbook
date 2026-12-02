@@ -62,6 +62,7 @@ import { RunbookPart, partOf, runbookParts } from '@md-runbook/core/parts';
 import { runbookTitle } from '@md-runbook/core/title';
 import { SignedPolicy, checkSignedRun, insideRoot, repositoryRoot, signedValueProblem } from './signedRun';
 import { signedStatus } from '@md-runbook/core/signing';
+import { stepLeads } from '@md-runbook/core/lead';
 import { LINE_RE } from '@md-runbook/core/lines';
 
 export interface CliOptions {
@@ -142,7 +143,10 @@ export interface StepResult {
   /** 1-based line of the opening fence. */
   line: number;
   language: string;
+  /** The block's `name=`, else its first line: stays the same when a 👇 line is reworded. */
   title: string;
+  /** The block's `name=`, else its 👇 line; absent without either. For people to read. */
+  label?: string;
   status: StepStatus;
   exit: string;
   durationMs: number;
@@ -271,6 +275,10 @@ export async function runRunbook(o: CliOptions, io: CliIO): Promise<RunSummary> 
   // The numbers of Export Report and the run record; --from/--to mean these.
   const numberOf = stepNumbers(osCells);
   const numbers = locs.map((loc) => numberOf[loc.cellIndex]!);
+  /** The steps' 👇 lines, per cell. */
+  const leads = stepLeads(doc.cells.map((c, i) => ({ kind: c.kind, text: c.value, os: osCells[i]!.os })));
+  /** What a person reads for block `i`: its `name=`, else its 👇 line. */
+  const nameOf = (i: number): string | undefined => parseCellOptions(locs[i]!.info).name ?? leads[locs[i]!.cellIndex];
 
   // Checked before the first step: what is known now must not stop a long run halfway.
   const selection = { ...(o.from !== undefined ? { from: o.from } : {}), ...(o.to !== undefined ? { to: o.to } : {}), ...(o.sections?.length ? { sections: o.sections } : {}) };
@@ -369,7 +377,8 @@ export async function runRunbook(o: CliOptions, io: CliIO): Promise<RunSummary> 
       const match = isCallLanguage(b.loc.language) ? confirmationFor('', 'patterns', regexes, opts.confirm === true ? true : undefined) : confirmationOf(b.loc.source, opts.confirm === true, givenValue);
       if (match === undefined) return [];
       const firstLine = b.loc.source.split(LINE_RE).find((l) => l.trim() !== '')?.trim() ?? '';
-      return [`  Step ${b.n} · ${fileName}:${b.loc.line + 1} · ${redact(opts.name ?? firstLine)}: ${match === '' ? 'confirm option' : `risky command “${match.trim()}”`}`];
+      const lead = leads[b.loc.cellIndex];
+      return [`  Step ${b.n} · ${fileName}:${b.loc.line + 1} · ${redact(opts.name ?? (lead !== undefined ? `${lead} (${firstLine})` : firstLine))}: ${match === '' ? 'confirm option' : `risky command “${match.trim()}”`}`];
     });
     if (declined.length > 0) {
       const one = declined.length === 1;
@@ -536,6 +545,7 @@ export async function runRunbook(o: CliOptions, io: CliIO): Promise<RunSummary> 
         line: loc.line + 1,
         language: loc.language,
         title: redact(opts.name ?? firstLine),
+        ...(nameOf(i) !== undefined ? { label: redact(nameOf(i)!) } : {}),
         status,
         exit,
         durationMs: 0,
@@ -768,7 +778,7 @@ export async function runRunbook(o: CliOptions, io: CliIO): Promise<RunSummary> 
         const copyShown = relativeToCaller(o.file, copy);
         const title = redact(opts.name ?? firstLine);
         const part = call.sections.length ? ` (section${call.sections.length === 1 ? '' : 's'} ${call.sections.map((t) => JSON.stringify(t)).join(', ')})` : '';
-        io.log(`▶ ${where}${opts.name ? ` · ${opts.name}` : ''} · ${redact(shown)}${part} · ${resumed ? `continuing ${copyShown} (steps done there are kept)` : `copy ${copyShown}`}`);
+        io.log(`▶ ${where}${nameOf(i) ? ` · ${redact(nameOf(i)!)}` : ''} · ${redact(shown)}${part} · ${resumed ? `continuing ${copyShown} (steps done there are kept)` : `copy ${copyShown}`}`);
         note(n, title, `runs ${redact(shown)}${part} as ${copyShown}`);
         const started = new Date();
         if (o.pinned) o.pinned.show(pinnedRead(i, started.getTime()));
@@ -945,7 +955,7 @@ export async function runRunbook(o: CliOptions, io: CliIO): Promise<RunSummary> 
       const attempts = opts.retry?.attempts ?? 1;
 
       const est = opts.estimateSeconds !== undefined ? ` · est. ${formatEstimate(opts.estimateSeconds)}` : '';
-      io.log(`▶ ${where}${est}${opts.name ? ` · ${opts.name}` : ''}${contextFromParam ? ` · Kubernetes context ${contextFromParam}` : ''}`);
+      io.log(`▶ ${where}${est}${nameOf(i) ? ` · ${redact(nameOf(i)!)}` : ''}${contextFromParam ? ` · Kubernetes context ${contextFromParam}` : ''}`);
       const started = new Date();
       if (o.pinned) o.pinned.show(pinnedRead(i, started.getTime()));
       // Held like the live output when the step captures a secret: redacted once it is known.
@@ -1169,7 +1179,7 @@ export function markdownSummary(file: string, top: readonly StepResult[], manual
   const steps = flattenSteps(top);
   const icon: Record<StepStatus, string> = { passed: '✅', failed: '❌', skipped: '⏭️', 'not run': '⛔' };
   const cell = (s: string): string => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
-  const rows = steps.map((s) => `| ${s.number} | ${icon[s.status]} ${s.status} | \`${cell(s.title).slice(0, 80)}\` | ${cell(s.exit)} | ${(s.durationMs / 1000).toFixed(1)}s${s.estimateSeconds !== undefined ? ` (est. ${formatEstimate(s.estimateSeconds)})` : ''} | ${cell(s.message ?? '')} |`);
+  const rows = steps.map((s) => `| ${s.number} | ${icon[s.status]} ${s.status} | ${s.label !== undefined ? cell(s.label).slice(0, 120) : `\`${cell(s.title).slice(0, 80)}\``} | ${cell(s.exit)} | ${(s.durationMs / 1000).toFixed(1)}s${s.estimateSeconds !== undefined ? ` (est. ${formatEstimate(s.estimateSeconds)})` : ''} | ${cell(s.message ?? '')} |`);
   const passed = steps.filter((s) => s.status === 'passed').length;
   const manualAll = allManual(file, top, manual);
   const manualRows = manualAll.map((m) => `| – | ${m.ticked ? '☑ ticked' : '☐ not ticked'} | ${cell(m.text).slice(0, 80)} | manual | – | ${cell(m.file)}:${m.line + 1} |`);

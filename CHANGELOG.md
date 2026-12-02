@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A 👇 line names its step.** A paragraph of its own right above a block
+  (`👇 **List the cluster's namespaces.**`) is the step's name, after `name=`.
+  - Steps, progress, questions, notifications and reports show it, in VS Code, the app and the CLI.
+  - The name leaves out the 👇, the bold and the final period. Adjacent `os=` blocks share one line.
+  - Only what is shown changes: history, learned times and progress don't read it.
+  - `--json` has it as `label` (a `name=` too). `title`, the transcript and JUnit names stay as
+    they were.
+
 ## 0.40.0
 
 What's new:

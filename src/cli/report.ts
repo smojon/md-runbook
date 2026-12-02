@@ -80,7 +80,7 @@ export function summarySteps(steps: readonly StepResult[], manual: readonly Manu
   const all = [
     ...steps.map((s) => {
       const ran = s.status === 'passed' || s.status === 'failed';
-      return { at: s.line - 1, label: s.title, state: STATE[s.status], ...(ran ? { ms: s.durationMs, ran } : {}) };
+      return { at: s.line - 1, label: s.label ?? s.title, state: STATE[s.status], ...(ran ? { ms: s.durationMs, ran } : {}) };
     }),
     ...manual.map((m) => ({ at: m.line, label: m.text, state: (m.ticked ? 'by-hand' : 'not-run') as RunStepState })),
   ];

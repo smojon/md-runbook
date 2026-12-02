@@ -10,6 +10,7 @@ import { isCodeMeta } from './model';
 import { osGroups, osLabel, stepNumbers } from './os';
 import { formatLocalIso } from './outputBlock';
 import { formatEstimate } from './estimate';
+import { stepLeads } from './lead';
 import { parse } from './parser';
 import { MILESTONES, Timeline, buildTimeline, formatSeconds } from './incident';
 import { recordSigners, recordStatus } from './record';
@@ -127,6 +128,7 @@ function renderSteps(
   /** Step number of each code cell: the alternatives of a group share one (as the run timeline numbers them). */
   const numbers = stepNumbers(doc.cells.map((c, i) => (isCodeMeta(c.meta) ? { kind: 'code' as const, os: osOf(i) } : { kind: 'markup' as const })));
   const stepOf = new Map<number, number>();
+  const leads = stepLeads(doc.cells.map((c, i) => ({ kind: c.kind, text: c.value, os: osOf(i) })));
   numbers.forEach((n, i) => n !== undefined && stepOf.set(i, n));
   step = Math.max(0, ...numbers.filter((n): n is number => n !== undefined));
 
@@ -156,10 +158,12 @@ function renderSteps(
     const shell = cell.meta.lang;
     const code = redact(cell.value);
     const firstLine = code.split('\n').find((l) => l.trim() !== '')?.trim() ?? '';
+    const lead = leads[index];
+    const what = lead !== undefined ? escapeHtml(redact(lead)) : `<code>${escapeHtml(firstLine)}</code>`;
     const estimate = parseCellOptions(cell.meta.info).estimateSeconds;
     const est = estimate !== undefined ? `est. ${formatEstimate(estimate)}` : undefined;
     rows +=
-      `<tr class="${st}${prefix ? ' nested' : ''}"><td><a href="#${anchor}">${num}</a></td><td><code>${escapeHtml(firstLine)}</code></td>` +
+      `<tr class="${st}${prefix ? ' nested' : ''}"><td><a href="#${anchor}">${num}</a></td><td>${what}</td>` +
       `<td>${escapeHtml(shell)}</td><td>${mark}</td>` +
       `<td>${escapeHtml(a.ran ?? '')}</td><td>${escapeHtml([a.duration, est].filter(Boolean).join(' · '))}</td></tr>\n`;
 

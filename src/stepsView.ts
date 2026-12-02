@@ -24,7 +24,7 @@ import { blockEstimate, lastDuration, notebookEstimateSteps, notebookPartStates,
 import { META_KEY, outputMeta } from './outputs';
 import { isManualMark } from '@md-runbook/core/progress';
 import { proposalOf } from '@md-runbook/core/proposal';
-import { cellAttrs, notebookHeadings, notebookProgress, progressStatus, selectRunbookKernel } from './progress';
+import { cellAttrs, notebookTitles, notebookProgress, progressStatus, selectRunbookKernel } from './progress';
 import { RunPipeline, WillRun } from './pipeline';
 import { isTestMode } from './secrets';
 import { isCallCopy } from './calls';
@@ -211,7 +211,7 @@ export function stepsModel(nb: vscode.NotebookDocument, visible?: { first: numbe
   let waitingShown = false;
   /** The last step number given (a block's from the progress, checklist items counted on). */
   let taskStep = 0;
-  const headings = notebookHeadings(nb);
+  const titles = notebookTitles(nb);
   for (const cell of nb.getCells()) {
     const i = cell.index;
     if (cell.kind === vscode.NotebookCellKind.Markup) {
@@ -290,7 +290,7 @@ export function stepsModel(nb: vscode.NotebookDocument, visible?: { first: numbe
       } else if (took !== undefined && state !== 'pending') time = formatEstimate(took);
       else if (est !== undefined) time = `est. ${fmtEst(est)}`;
     }
-    const label = stepLabel(info, cell.document.getText(), cell.document.languageId, headings[i]) || `cell ${i + 1}`;
+    const label = stepLabel(info, cell.document.getText(), cell.document.languageId, titles[i]) || `cell ${i + 1}`;
     // Preflight: only for a step still to run (or to run again), and not while one runs.
     const needs = sources && (state === 'pending' || state === 'failed') && !ready && !offered ? stepNeeds(cell, info, sources) : [];
     const errors = state === 'failed' ? errorLines(cell) : [];

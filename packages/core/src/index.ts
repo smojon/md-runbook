@@ -98,7 +98,9 @@ export {
   formatLearned,
   HISTORY_RUNS,
   learnedEstimate,
+  shortLabel,
   stepHeadings,
+  stepTitles,
   stepHistoryKey,
   withDuration,
   stepLabel,
@@ -107,6 +109,7 @@ export {
   textEstimateSteps,
   withoutEstimate,
 } from './estimate';
+export { leadOf, leadText, stepLeads } from './lead';
 export { cellRunStatus, runProgressLine, spokenSteps, stepFailed, stepOfTotal, unnumberedStep } from './runStatus';
 export type { CellRunInput, CellRunStatus, RunLine, RunLineInput } from './runStatus';
 export { Heading, headingsOf, runbookTitle, withoutFrontMatter } from './title';

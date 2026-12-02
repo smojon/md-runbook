@@ -10,7 +10,7 @@ import { isManualMark, stepState } from '@md-runbook/core/progress';
 import { RunClient, RunStepState, RunSummaryInput, RunSummaryReport, buildRunSummary } from '@md-runbook/core/runReport';
 import { textProgress } from '@md-runbook/core/textProgress';
 import { Platform } from 'react-native';
-import { cellHeadings, checklistText } from '../runbooks/steps';
+import { cellTitles, checklistText } from '../runbooks/steps';
 import { t } from '../i18n';
 
 /** This app's client name in a summary. */
@@ -30,7 +30,7 @@ const STATE: Record<ReturnType<typeof stepState>, RunStepState> = {
 export function summarySteps(text: string, since: number): RunSummaryInput['steps'] {
   const cells = parse(text).cells;
   const progress = textProgress(text);
-  const headings = cellHeadings(cells);
+  const titles = cellTitles(cells);
   const steps: RunSummaryInput['steps'][number][] = [];
   cells.forEach((cell, i) => {
     if (cell.kind === 'markup') {
@@ -46,7 +46,7 @@ export function summarySteps(text: string, since: number): RunSummaryInput['step
     const ran = Number.isFinite(ranAt) && ranAt >= since - 1000 && !isManualMark(a);
     const ms = ran && a?.duration !== undefined ? parseInterval(a.duration) : undefined;
     steps.push({
-      label: stepLabel(info, cell.value, cell.languageId, headings[i]) || t.cellNumber(i + 1),
+      label: stepLabel(info, cell.value, cell.languageId, titles[i]) || t.cellNumber(i + 1),
       state,
       ...(ran ? { ran: true } : {}),
       ...(ms !== undefined ? { ms } : {}),
