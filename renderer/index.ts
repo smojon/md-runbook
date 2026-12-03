@@ -8,11 +8,14 @@
  */
 
 import { MarkdownIt as BlockLineIt, blockLinePlugin } from './blockGroupPlugin.js';
+import { blockJoin } from './blockJoin.js';
+import { GapQuestion, isGap } from './blockMarks.js';
 import { MarkdownIt as FrontMatterIt, frontMatterPlugin } from './frontMatterPlugin.js';
 import { MarkdownIt, TASK_CLASS, ToggleMessage, taskListPlugin } from './taskListPlugin.js';
 
 interface RendererContext {
   postMessage?(message: unknown): void;
+  onDidReceiveMessage?(listener: (message: unknown) => void): unknown;
   getRenderer(id: string): Promise<{ extendMarkdownIt(f: (md: MarkdownIt & FrontMatterIt & BlockLineIt) => void): void } | undefined>;
 }
 
@@ -31,9 +34,14 @@ function register(src: string): number {
 export async function activate(ctx: RendererContext): Promise<void> {
   const markdownIt = await ctx.getRenderer('vscode.markdown-it-renderer');
   if (!markdownIt) throw new Error('md-runbook: the Markdown renderer is not available');
+  const question: GapQuestion = { type: 'blockGap?' };
+  const join = blockJoin(() => ctx.postMessage?.(question));
+  ctx.onDidReceiveMessage?.((m) => {
+    if (isGap(m)) join.gap(m.px);
+  });
   markdownIt.extendMarkdownIt((md) => {
     frontMatterPlugin(md);
-    blockLinePlugin(md);
+    blockLinePlugin(md, () => join.drawn());
     taskListPlugin(md, register, () => ctx.postMessage !== undefined);
   });
 

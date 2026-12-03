@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Notebook: the ↓ and ↑ lines are next to their block,** about 8 px away (32 px before). If VS Code
+  would cut a line off, it stays where it was.
+
 ## 0.41.0
 
 What's new:
