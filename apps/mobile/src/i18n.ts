@@ -843,6 +843,7 @@ const en = {
     publishToLibrary: ['Publish to Library…', 'Put this signed runbook in your team library, for everyone to open.'],
     removeFromLibrary: ['Remove from Library…', 'Take a runbook out of your team library (where its server allows it).'],
     cheatSheet: ['Cheat Sheet', 'Every action of the app and VS Code, and when it matters.'],
+    privacy: ['Privacy Policy', 'What stays on your device, and what leaves it when you ask.'],
     sample: ['Open Sample Runbook', 'Try every feature on a safe runbook.'],
     checkNextItem: ['Check Next Item', 'Tick the next box of a checklist without editing the text.'],
     suggestNextSteps: ['Suggest Next Steps', 'Stuck in an incident: get proposed commands that only run after you approve them.'],
