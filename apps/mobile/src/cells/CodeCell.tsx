@@ -15,6 +15,7 @@ import {
   parseLineSet,
   shellKindForLanguage,
 } from '@md-runbook/core';
+import type { CellJoin } from '@md-runbook/core';
 import { parseCellOptions, rewriteInfoTokens } from '@md-runbook/core/cellOptions';
 import { CALL_LABEL_KEYS, callLabel, isCallLanguage } from '@md-runbook/core/call';
 import { parseInterval } from '@md-runbook/core/checks';
@@ -52,6 +53,8 @@ export interface CellRun {
 
 export interface CodeCellProps {
   cell: ParsedCell;
+  /** The sides drawn as one with the cell there (core cellJoins). */
+  join?: CellJoin;
   index: number;
   /** The runbook it is in, as approvals know it (core approvalScope): approvals made on this device count. */
   runbookId?: string;
@@ -189,7 +192,7 @@ export const CodeCell = memo(function CodeCell(p: CodeCellProps) {
   };
 
   return (
-    <Pressable testID={`cell-${index}`} style={styles.cell} onLongPress={p.onActions} delayLongPress={400} accessible={false}>
+    <Pressable testID={`cell-${index}`} style={[styles.cell, p.join?.above && styles.joinAbove, p.join?.below && styles.joinBelow]} onLongPress={p.onActions} delayLongPress={400} accessible={false}>
       <View style={styles.row}>
         <View style={styles.gutter}>
           {running ? (
@@ -646,6 +649,9 @@ function tokenText(tokens: readonly Token[], c: Palette) {
 
 const useStyles = themedStyles((c) => ({
   cell: { marginVertical: 8 },
+  // As one with the ↓ line above or the ↑ line below it.
+  joinAbove: { marginTop: 4 },
+  joinBelow: { marginBottom: 4 },
   row: { flexDirection: 'row' },
   gutter: { width: 34, alignItems: 'center', paddingTop: 6, gap: 6 },
   gutterButton: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 14 },

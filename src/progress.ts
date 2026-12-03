@@ -97,7 +97,7 @@ export function notebookTitles(nb: vscode.NotebookDocument): StepTitle[] {
   );
 }
 
-/** What to call the step of `cell`: its name=, its 👇 line, its heading, its first line, else `cell N`. */
+/** What to call the step of `cell`: its name=, its ↓ line, its heading, its first line, else `cell N`. */
 export function labelOf(cell: vscode.NotebookCell, titles = notebookTitles(cell.notebook)): string {
   const meta: unknown = cell.metadata?.[META_KEY];
   return stepLabel(isCodeMeta(meta) ? meta.info : '', cell.document.getText(), cell.document.languageId, titles[cell.index]) || `cell ${cell.index + 1}`;

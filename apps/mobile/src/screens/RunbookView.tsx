@@ -91,6 +91,7 @@ import {
   PreflightPart,
   StepNeed,
   StepsRow,
+  cellGroups,
   cellTitles,
   lastCodeCell,
   preflightParts,
@@ -193,7 +194,7 @@ function isTeardown(cell: ParsedCell | undefined): boolean {
   return !!cell && isCodeMeta(cell.meta) && parseCellOptions(cell.meta.info).part === 'teardown';
 }
 
-/** How a teardown step is named in the offer: its name=, its 👇 line, a call's section=, or its first line. */
+/** How a teardown step is named in the offer: its name=, its ↓ line, a call's section=, or its first line. */
 function teardownLabel(cell: ParsedCell | undefined, lead?: string): string {
   if (!cell || !isCodeMeta(cell.meta)) return '?';
   const name = parseCellOptions(cell.meta.info).name;
@@ -496,8 +497,10 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
     ),
     partStates,
   );
-  // What the text around blocks without a name= calls them (a 👇 line, a heading).
+  // What the text around blocks without a name= calls them (a ↓ line, a heading).
   const titles = useMemo(() => cellTitles(cells), [cells]);
+  // ↓ line, block and ↑ line drawn close together.
+  const joins = useMemo(() => cellGroups(cells), [cells]);
   // The block running now, named for the run bar and the slim bar pinned on top while it runs.
   const runningStep = useMemo((): RunningStep | undefined => {
     const c = runningAt !== undefined ? cells[runningAt] : undefined;
@@ -2928,12 +2931,13 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
           }
           renderItem={({ item, index }) =>
             item.kind === 'markup' ? (
-              <View style={styles.markup}>
+              <View style={[styles.markup, joins[index]?.above && styles.joinAbove, joins[index]?.below && styles.joinBelow]}>
                 <NotedMarkdown
                   testID={`cell-${index}`}
                   markdown={index === 0 ? withoutFrontMatter(item.value) : item.value}
                   firstTask={tasks.first[index]}
                   onToggleTask={tasks.aligned ? toggleTask : undefined}
+                  join={joins[index]}
                   onChangeNote={(marker, words) => changeNote(index, marker, words)}
                 />
                 {problems.notes.has(index) ? <ProseNotes index={index} notes={problems.notes.get(index)!} /> : null}
@@ -2950,6 +2954,7 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
             ) : (
               <CodeCell
                 cell={item}
+                join={joins[index]}
                 index={index}
                 canRun={host !== undefined}
                 {...(callEstimates.has(index) ? { callEstimate: callEstimates.get(index)! } : {})}
@@ -4266,4 +4271,6 @@ const useStyles = themedStyles((c) => ({
   secondaryText: { fontSize: 15, color: c.link },
   // Markdown cells line up with the code of code cells (past the run gutter).
   markup: { marginVertical: 6, paddingLeft: 34 + 8 },
+  joinAbove: { marginTop: 0 },
+  joinBelow: { marginBottom: 0 },
 }));

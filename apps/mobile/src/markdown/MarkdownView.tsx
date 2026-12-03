@@ -4,8 +4,9 @@
  * tables, code blocks, inline code, emphasis and links. No WebView.
  */
 import { renderMarkdown } from '@md-runbook/core';
+import type { CellJoin } from '@md-runbook/core';
 import { Fragment, ReactNode, useMemo } from 'react';
-import { Linking, Pressable, ScrollView, Text, TextStyle, View } from 'react-native';
+import { Linking, Pressable, ScrollView, Text, TextStyle, View, ViewStyle } from 'react-native';
 import { Codicon } from '../ui/Codicon';
 import { Palette, mono, themedStyles, usePalette } from '../theme';
 import { HtmlElement, HtmlNode, parseHtml, textOf } from './html';
@@ -19,9 +20,11 @@ export interface MarkdownViewProps {
   firstTask?: number;
   /** A box was tapped (absent: boxes are read-only). */
   onToggleTask?(index: number): void;
+  /** Its first paragraph is a block's ↑ line, its last one the next block's ↓ line: a line at their left. */
+  join?: CellJoin;
 }
 
-export function MarkdownView({ markdown, testID, firstTask = 0, onToggleTask }: MarkdownViewProps) {
+export function MarkdownView({ markdown, testID, firstTask = 0, onToggleTask, join }: MarkdownViewProps) {
   const nodes = useMemo(() => parseHtml(renderMarkdown(markdown)), [markdown]);
   const styles = useStyles();
   const c = usePalette();
@@ -29,7 +32,7 @@ export function MarkdownView({ markdown, testID, firstTask = 0, onToggleTask }: 
   const ctx: Ctx = { styles, c, task: firstTask, onToggleTask };
   return (
     <View testID={testID} style={styles.root}>
-      {blocks(nodes, ctx, 'b')}
+      {joined(blocks(nodes, ctx, 'b'), styles.joined, join)}
     </View>
   );
 }
@@ -44,6 +47,20 @@ interface Ctx {
   c: Palette;
   task: number;
   onToggleTask?: (index: number) => void;
+}
+
+/** The drawn blocks with the first and the last in a line, as `join` says. */
+function joined(drawn: ReactNode[], style: ViewStyle, join: CellJoin | undefined): ReactNode[] {
+  const marked = (i: number): boolean => (join?.above === true && i === 0) || (join?.below === true && i === drawn.length - 1);
+  return drawn.map((b, i) =>
+    marked(i) ? (
+      <View key={`joined.${i}`} style={style}>
+        {b}
+      </View>
+    ) : (
+      b
+    ),
+  );
 }
 
 const isInline = (n: HtmlNode): boolean => typeof n === 'string' || INLINE.has(n.tag);
@@ -277,6 +294,7 @@ type Styles = ReturnType<typeof useStyles>;
 
 const useStyles = themedStyles((c) => ({
   root: { gap: 8 },
+  joined: { borderLeftWidth: 3, borderColor: c.quoteBorder, paddingLeft: 10, paddingVertical: 2 },
   text: { fontSize: 15, lineHeight: 22, color: c.text },
   p: {},
   h1: { fontSize: 26, lineHeight: 32, fontWeight: '600', marginTop: 8 },

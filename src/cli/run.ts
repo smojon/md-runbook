@@ -143,9 +143,9 @@ export interface StepResult {
   /** 1-based line of the opening fence. */
   line: number;
   language: string;
-  /** The block's `name=`, else its first line: stays the same when a 👇 line is reworded. */
+  /** The block's `name=`, else its first line: stays the same when a ↓ line is reworded. */
   title: string;
-  /** The block's `name=`, else its 👇 line; absent without either. For people to read. */
+  /** The block's `name=`, else its ↓ line; absent without either. For people to read. */
   label?: string;
   status: StepStatus;
   exit: string;
@@ -275,9 +275,9 @@ export async function runRunbook(o: CliOptions, io: CliIO): Promise<RunSummary> 
   // The numbers of Export Report and the run record; --from/--to mean these.
   const numberOf = stepNumbers(osCells);
   const numbers = locs.map((loc) => numberOf[loc.cellIndex]!);
-  /** The steps' 👇 lines, per cell. */
+  /** The steps' ↓ lines, per cell. */
   const leads = stepLeads(doc.cells.map((c, i) => ({ kind: c.kind, text: c.value, os: osCells[i]!.os })));
-  /** What a person reads for block `i`: its `name=`, else its 👇 line. */
+  /** What a person reads for block `i`: its `name=`, else its ↓ line. */
   const nameOf = (i: number): string | undefined => parseCellOptions(locs[i]!.info).name ?? leads[locs[i]!.cellIndex];
 
   // Checked before the first step: what is known now must not stop a long run halfway.

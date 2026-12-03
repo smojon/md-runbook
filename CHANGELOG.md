@@ -2,13 +2,17 @@
 
 ## Unreleased
 
-- **A 👇 line names its step.** A paragraph of its own right above a block
-  (`👇 **List the cluster's namespaces.**`) is the step's name, after `name=`.
+- **A ↓ line names its step.** A paragraph of its own right above a block
+  (`↓ **List the cluster's namespaces.**`) is the step's name, after `name=`.
   - Steps, progress, questions, notifications and reports show it, in VS Code, the app and the CLI.
-  - The name leaves out the 👇, the bold and the final period. Adjacent `os=` blocks share one line.
+  - The name leaves out the ↓, the bold and the final period. Adjacent `os=` blocks share one line.
   - Only what is shown changes: history, learned times and progress don't read it.
   - `--json` has it as `label` (a `name=` too). `title`, the transcript and JUnit names stay as
     they were.
+- **A block is drawn as one with its lines:** the ↓ line above it, and the text right below it that
+  starts with `↑ **You see:**`.
+  - The Markdown preview, the app and the web version draw all three close together.
+  - A notebook marks the two lines only: VS Code keeps the gap between cells.
 
 ## 0.40.0
 

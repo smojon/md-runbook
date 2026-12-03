@@ -3,6 +3,7 @@
  * in place; the time, author and milestone stay) and Delete Note (after a confirm). The rest of
  * the cell is drawn as before. The text itself changes through `onChangeNote`.
  */
+import type { CellJoin } from '@md-runbook/core';
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { t } from '../i18n';
@@ -18,6 +19,8 @@ export interface NotedMarkdownProps {
   testID: string;
   firstTask?: number;
   onToggleTask?(index: number): void;
+  /** As MarkdownView's. */
+  join?: CellJoin;
   /** A note's new words, or undefined to delete it (found by its marker). */
   onChangeNote?(marker: string, words: string | undefined): void;
 }
@@ -34,14 +37,14 @@ function layParts(markdown: string): (NotePart & { tasks: number; n: number })[]
   return out;
 }
 
-export function NotedMarkdown({ markdown, testID, firstTask = 0, onToggleTask, onChangeNote }: NotedMarkdownProps) {
+export function NotedMarkdown({ markdown, testID, firstTask = 0, onToggleTask, join, onChangeNote }: NotedMarkdownProps) {
   const styles = useStyles();
   const colors = usePalette();
   const parts = useMemo(() => layParts(markdown), [markdown]);
   const [sheet, setSheet] = useState<NoteBlock | undefined>();
   const [editing, setEditing] = useState<{ marker: string; words: string } | undefined>();
   if (!onChangeNote || !parts.some((p) => p.kind === 'note')) {
-    return <MarkdownView testID={testID} markdown={markdown} firstTask={firstTask} onToggleTask={onToggleTask} />;
+    return <MarkdownView testID={testID} markdown={markdown} firstTask={firstTask} onToggleTask={onToggleTask} join={join} />;
   }
   const actions: AppAction[] = sheet
     ? [
@@ -68,7 +71,10 @@ export function NotedMarkdown({ markdown, testID, firstTask = 0, onToggleTask, o
     <View testID={testID}>
       {parts.map((p, i) => {
         const first = firstTask + p.tasks;
-        if (p.kind === 'markdown') return <MarkdownView key={i} markdown={p.markdown} firstTask={first} onToggleTask={onToggleTask} />;
+        if (p.kind === 'markdown') {
+          const own = join && { above: join.above && i === 0, below: join.below && i === parts.length - 1 };
+          return <MarkdownView key={i} markdown={p.markdown} firstTask={first} onToggleTask={onToggleTask} join={own} />;
+        }
         const id = `${testID}-note-${p.n}`;
         if (editing?.marker === p.note.marker) {
           const empty = editing.words.trim() === '';

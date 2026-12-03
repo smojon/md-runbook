@@ -1,0 +1,13 @@
+/* Markdown preview: the ↓ line, its block and the ↑ line as one (blockGroupPlugin.ts). */
+.mdrb-group {
+  margin: 24px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--vscode-textBlockQuote-border, #8888);
+}
+.mdrb-group > * {
+  margin-top: 0;
+  margin-bottom: 4px;
+}
+.mdrb-group > :last-child {
+  margin-bottom: 0;
+}

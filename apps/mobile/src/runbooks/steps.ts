@@ -5,8 +5,8 @@
  * offered; a failed step has the last line of its error; a chapter with one step is one row. The Steps view (a phone's Steps tab,
  * the wide screen's side panel) draws these rows.
  */
-import { isCodeMeta, parseLineSet, taskItems } from '@md-runbook/core';
-import type { ParsedCell, Progress } from '@md-runbook/core';
+import { cellJoins, isCodeMeta, parseLineSet, taskItems } from '@md-runbook/core';
+import type { CellJoin, ParsedCell, Progress } from '@md-runbook/core';
 import { parseCellOptions } from '@md-runbook/core/cellOptions';
 import { parseInterval } from '@md-runbook/core/checks';
 import { blockProgress, formatEstimate, formatLearned, overEstimate, stepLabel, stepTitles, StepTitle } from '@md-runbook/core/estimate';
@@ -158,6 +158,13 @@ export function checklistText(markdown: string, line: number): string {
 export function cellTitles(cells: readonly ParsedCell[]): StepTitle[] {
   return stepTitles(
     cells.map((c) => ({ kind: c.kind, text: c.value, ...(isCodeMeta(c.meta) ? { info: c.meta.info } : {}) })),
+  );
+}
+
+/** What each cell is drawn as one with (core cellJoins). */
+export function cellGroups(cells: readonly ParsedCell[]): CellJoin[] {
+  return cellJoins(
+    cells.map((c) => ({ kind: c.kind, text: c.value, ...(isCodeMeta(c.meta) ? { os: parseCellOptions(c.meta.info).os } : {}) })),
   );
 }
 

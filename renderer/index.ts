@@ -7,12 +7,13 @@
  * Built separately as an ES module for the notebook webview (tsconfig.renderer.json).
  */
 
+import { MarkdownIt as BlockLineIt, blockLinePlugin } from './blockGroupPlugin.js';
 import { MarkdownIt as FrontMatterIt, frontMatterPlugin } from './frontMatterPlugin.js';
 import { MarkdownIt, TASK_CLASS, ToggleMessage, taskListPlugin } from './taskListPlugin.js';
 
 interface RendererContext {
   postMessage?(message: unknown): void;
-  getRenderer(id: string): Promise<{ extendMarkdownIt(f: (md: MarkdownIt & FrontMatterIt) => void): void } | undefined>;
+  getRenderer(id: string): Promise<{ extendMarkdownIt(f: (md: MarkdownIt & FrontMatterIt & BlockLineIt) => void): void } | undefined>;
 }
 
 /** Recently rendered sources by id. The oldest are dropped; their cells have re-rendered since. */
@@ -32,6 +33,7 @@ export async function activate(ctx: RendererContext): Promise<void> {
   if (!markdownIt) throw new Error('md-runbook: the Markdown renderer is not available');
   markdownIt.extendMarkdownIt((md) => {
     frontMatterPlugin(md);
+    blockLinePlugin(md);
     taskListPlugin(md, register, () => ctx.postMessage !== undefined);
   });
 

@@ -13,6 +13,7 @@ import { registerHistory } from './history';
 import { registerCalls } from './calls';
 import { registerLineRuns } from './lineRuns';
 import { registerLint } from './lint';
+import { MarkdownIt, blockGroupPlugin } from '../renderer/blockGroupPlugin';
 import { RunPipeline } from './pipeline';
 import { registerEstimates } from './estimates';
 import { registerProgress } from './progress';
@@ -87,7 +88,12 @@ async function clearAllOutputs(uri?: unknown): Promise<void> {
   await vscode.workspace.fs.writeFile(target, encoder.encode(cleared));
 }
 
-export function activate(context: vscode.ExtensionContext): void {
+/** What VS Code's Markdown preview gets (markdown.markdownItPlugins): blocks grouped with their ↓ and ↑ lines. */
+interface MarkdownPreview {
+  extendMarkdownIt<T extends MarkdownIt>(md: T): T;
+}
+
+export function activate(context: vscode.ExtensionContext): MarkdownPreview {
   const pipeline = new RunPipeline();
   // Feature modules register preparers/observers/executor on `pipeline` here. Preparers run in
   // registration order: the approval gate first, so proposed cells never prompt for anything;
@@ -181,6 +187,12 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('mdRunbook.clearAllOutputs', clearAllOutputs),
   );
+  return {
+    extendMarkdownIt: (md) => {
+      blockGroupPlugin(md);
+      return md;
+    },
+  };
 }
 
 export function deactivate(): void {}

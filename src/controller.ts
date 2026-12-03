@@ -182,7 +182,7 @@ function followRun(notebook: vscode.NotebookDocument, previous: vscode.NotebookC
   }
 }
 
-/** How a teardown cell is named in the offer: its name=, its 👇 line, a call's section=, or its first line. */
+/** How a teardown cell is named in the offer: its name=, its ↓ line, a call's section=, or its first line. */
 function teardownLabel(cell: vscode.NotebookCell): string {
   const meta: unknown = cell.metadata?.[META_KEY];
   const info = isCodeMeta(meta) ? meta.info : '';

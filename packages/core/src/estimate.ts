@@ -76,7 +76,7 @@ export function finishTime(e: { leftSeconds: number; unestimatedLeft?: number },
 const cut = (s: string): string => (s.length > 40 ? `${s.slice(0, 39)}…` : s);
 
 /**
- * What to call a step: its `name=`, the 👇 line right above it, a call's first section or src=,
+ * What to call a step: its `name=`, the ↓ line right above it, a call's first section or src=,
  * else the heading it sits under when it's the only block there, else the block's first line
  * (both cut at 40 characters). `title` comes from stepTitles.
  */
@@ -95,18 +95,18 @@ export function stepLabel(info: string, source: string, language: string, title?
 
 /** What the text around a block calls it, for a block without `name=`. */
 export interface StepTitle {
-  /** Its 👇 line (lead.ts). */
+  /** Its ↓ line (lead.ts). */
   lead?: string;
   /** The heading it alone sits under (stepHeadings). */
   heading?: string;
 }
 
-/** A step's label for a line with little room (the status bar): cut at 40 characters when a 👇 line gave it. */
+/** A step's label for a line with little room (the status bar): cut at 40 characters when a ↓ line gave it. */
 export function shortLabel(label: string, title?: StepTitle): string {
   return label === title?.lead ? cut(label) : label;
 }
 
-/** For each cell, what the text around it calls it: its 👇 line and its heading. */
+/** For each cell, what the text around it calls it: its ↓ line and its heading. */
 export function stepTitles(cells: readonly { kind: 'markup' | 'code'; text: string; info?: string }[]): StepTitle[] {
   const headings = stepHeadings(cells);
   const leads = stepLeads(cells.map((c) => ({ kind: c.kind, text: c.text, os: c.info ? parseCellOptions(c.info).os : undefined })));
