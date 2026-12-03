@@ -505,8 +505,7 @@ export function RunbookView({ id, autorun = false }: { id: string | undefined; a
   const runningStep = useMemo((): RunningStep | undefined => {
     const c = runningAt !== undefined ? cells[runningAt] : undefined;
     if (runningAt === undefined || !c) return undefined;
-    const label =
-      stepLabel(isCodeMeta(c.meta) ? c.meta.info : '', c.value, c.languageId, titles[runningAt]) || t.cellNumber(runningAt + 1);
+    const label = stepLabel(isCodeMeta(c.meta) ? c.meta.info : '', c.value, c.languageId, titles[runningAt]) || t.cellNumber(runningAt + 1);
     const step = progress?.stepOfCell[runningAt];
     return { index: runningAt, label, ...(step !== undefined ? { step } : {}) };
   }, [runningAt, cells, progress, titles]);

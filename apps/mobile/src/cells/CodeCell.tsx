@@ -192,7 +192,13 @@ export const CodeCell = memo(function CodeCell(p: CodeCellProps) {
   };
 
   return (
-    <Pressable testID={`cell-${index}`} style={[styles.cell, p.join?.above && styles.joinAbove, p.join?.below && styles.joinBelow]} onLongPress={p.onActions} delayLongPress={400} accessible={false}>
+    <Pressable
+      testID={`cell-${index}`}
+      style={[styles.cell, p.join?.above && styles.joinAbove, p.join?.below && styles.joinBelow]}
+      onLongPress={p.onActions}
+      delayLongPress={400}
+      accessible={false}
+    >
       <View style={styles.row}>
         <View style={styles.gutter}>
           {running ? (

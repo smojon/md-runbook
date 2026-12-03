@@ -156,9 +156,7 @@ export function checklistText(markdown: string, line: number): string {
 
 /** What the text around blocks without a name= calls them (core stepTitles), one per cell. */
 export function cellTitles(cells: readonly ParsedCell[]): StepTitle[] {
-  return stepTitles(
-    cells.map((c) => ({ kind: c.kind, text: c.value, ...(isCodeMeta(c.meta) ? { info: c.meta.info } : {}) })),
-  );
+  return stepTitles(cells.map((c) => ({ kind: c.kind, text: c.value, ...(isCodeMeta(c.meta) ? { info: c.meta.info } : {}) })));
 }
 
 /** What each cell is drawn as one with (core cellJoins). */
