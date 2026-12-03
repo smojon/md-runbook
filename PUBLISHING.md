@@ -101,9 +101,11 @@ its APK is in each version's release (the Release workflow calls it).
 
 ### Google Play
 
-The App Google Play workflow (`.github/workflows/app-play.yml`) builds, signs and uploads the
-app's `.aab` on each version tag. It goes to the internal testing track only. You publish to
-everyone, in Play Console. It is off until the variable `PLAY_UPLOAD` is `true`.
+The App Google Play workflow (`.github/workflows/app-play.yml`) handles the app's `.aab`:
+
+- **Each version tag:** the file is built, signed and uploaded to internal testing.
+- **Publishing to everyone:** only you, in Play Console.
+- **Uploads:** off until the variable `PLAY_UPLOAD` is `true`.
 
 Once, in this order:
 
