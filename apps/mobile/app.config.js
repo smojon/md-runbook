@@ -7,6 +7,8 @@
  *   file. Expo then adds the Google services Gradle plugin.
  * - iOS: MD_RUNBOOK_IOS_PUSH=1 adds the APNs entitlement (aps-environment). Only for builds signed
  *   with a profile that has Push Notifications: other signing fails with it.
+ * - MD_RUNBOOK_ANDROID_VERSION: X.Y.Z, the release. Android shows it, and its versionCode comes from
+ *   it (androidVersionCode), so each release updates the one before, from Google Play or from an APK.
  * - MD_RUNBOOK_IOS_BUILD_NUMBER: CFBundleVersion (TestFlight wants a new one per upload).
  * - MD_RUNBOOK_E2E=1 with EXPO_PUBLIC_MD_RUNBOOK_E2E=1, on CI (CI=true), not on EAS: the App
  *   workflow's device builds only, never a release. The relay probe screen (src/app/e2e-relay.tsx),
@@ -43,6 +45,14 @@ const withE2eCleartext = (config) => {
   });
 };
 
+/** 0.41.0 → 41000, 1.2.3 → 1002003: higher for each release. Google Play takes up to 2100000000. */
+function androidVersionCode(version) {
+  const m = /^(0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})[.](0|[1-9][0-9]{0,2})$/.exec(version);
+  const code = m ? Number(m[1]) * 1_000_000 + Number(m[2]) * 1000 + Number(m[3]) : 0;
+  if (code < 1) throw new Error(`MD_RUNBOOK_ANDROID_VERSION must be like 0.41.0, got ${JSON.stringify(version)}`);
+  return code;
+}
+
 module.exports = ({ config }) => {
   const envFile = process.env.GOOGLE_SERVICES_JSON;
   const localFile = path.join(__dirname, 'google-services.json');
@@ -51,6 +61,8 @@ module.exports = ({ config }) => {
   const buildNumber = process.env.MD_RUNBOOK_IOS_BUILD_NUMBER;
   if (buildNumber !== undefined && !/^\d{1,9}(\.\d{1,9}){0,2}$/.test(buildNumber))
     throw new Error(`MD_RUNBOOK_IOS_BUILD_NUMBER must be like 42 or 1.0.42, got ${JSON.stringify(buildNumber)}`);
+  const androidVersion = process.env.MD_RUNBOOK_ANDROID_VERSION;
+  const versionCode = androidVersion !== undefined ? androidVersionCode(androidVersion) : undefined;
   const e2e = process.env.MD_RUNBOOK_E2E === '1';
   const e2eBundle = process.env.EXPO_PUBLIC_MD_RUNBOOK_E2E === '1';
   // Positive: a CI device build is asked for (MD_RUNBOOK_E2E=1, its probe bundled with
@@ -68,6 +80,7 @@ module.exports = ({ config }) => {
   // Firebase or is built for arm64 (app-apk.yml, ABIS=arm64-v8a).
   const release = [
     buildNumber !== undefined && 'MD_RUNBOOK_IOS_BUILD_NUMBER',
+    androidVersion !== undefined && 'MD_RUNBOOK_ANDROID_VERSION',
     iosPush && 'MD_RUNBOOK_IOS_PUSH',
     googleServicesFile !== undefined && 'google-services.json',
     /arm64/.test(process.env.ABIS ?? '') && `ABIS=${process.env.ABIS}`,
@@ -81,7 +94,12 @@ module.exports = ({ config }) => {
     ...config,
     plugins,
     ios: { ...config.ios, ...(buildNumber ? { buildNumber } : {}) },
-    android: { ...config.android, ...(googleServicesFile ? { googleServicesFile } : {}) },
+    ...(androidVersion !== undefined ? { version: androidVersion } : {}),
+    android: {
+      ...config.android,
+      ...(versionCode !== undefined ? { versionCode } : {}),
+      ...(googleServicesFile ? { googleServicesFile } : {}),
+    },
     // What alertPush.ts reads (expo-constants): whether this build can register for pushes.
     // e2e: what src/app/e2e-relay.tsx reads.
     extra: { ...config.extra, push: { android: googleServicesFile !== undefined, ios: iosPush }, ...(e2e ? { e2e: true } : {}) },
