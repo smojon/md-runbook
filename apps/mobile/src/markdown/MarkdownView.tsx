@@ -6,7 +6,7 @@
 import { renderMarkdown } from '@md-runbook/core';
 import type { CellJoin } from '@md-runbook/core';
 import { Fragment, ReactNode, useMemo } from 'react';
-import { Linking, Pressable, ScrollView, Text, TextStyle, View, ViewStyle } from 'react-native';
+import { Linking, Pressable, ScrollView, Text, TextStyle, View } from 'react-native';
 import { Codicon } from '../ui/Codicon';
 import { Palette, mono, themedStyles, usePalette } from '../theme';
 import { HtmlElement, HtmlNode, parseHtml, textOf } from './html';
@@ -32,7 +32,7 @@ export function MarkdownView({ markdown, testID, firstTask = 0, onToggleTask, jo
   const ctx: Ctx = { styles, c, task: firstTask, onToggleTask };
   return (
     <View testID={testID} style={styles.root}>
-      {joined(blocks(nodes, ctx, 'b'), styles.joined, join)}
+      {joined(blocks(nodes, ctx, 'b'), styles, join)}
     </View>
   );
 }
@@ -49,12 +49,12 @@ interface Ctx {
   onToggleTask?: (index: number) => void;
 }
 
-/** The drawn blocks with the first and the last in a line, as `join` says. */
-function joined(drawn: ReactNode[], style: ViewStyle, join: CellJoin | undefined): ReactNode[] {
+/** The drawn blocks with the first and the last beside a bar, as `join` says. */
+function joined(drawn: ReactNode[], styles: Styles, join: CellJoin | undefined): ReactNode[] {
   const marked = (i: number): boolean => (join?.above === true && i === 0) || (join?.below === true && i === drawn.length - 1);
   return drawn.map((b, i) =>
     marked(i) ? (
-      <View key={`joined.${i}`} style={style}>
+      <View key={`joined.${i}`} style={[styles.joined, i > 0 && styles.joinedLead]}>
         {b}
       </View>
     ) : (
@@ -294,7 +294,10 @@ type Styles = ReturnType<typeof useStyles>;
 
 const useStyles = themedStyles((c) => ({
   root: { gap: 8 },
-  joined: { borderLeftWidth: 3, borderColor: c.quoteBorder, paddingLeft: 10, paddingVertical: 2 },
+  // The bar is left of the text, where CodeCell's goes on (its `joinBar`).
+  joined: { borderLeftWidth: 3, borderColor: c.quoteBorder, marginLeft: -11, paddingLeft: 8, paddingVertical: 2 },
+  // A ↓ line after other text (the ↑ line of the block before it): the next step starts here.
+  joinedLead: { marginTop: 10 },
   text: { fontSize: 15, lineHeight: 22, color: c.text },
   p: {},
   h1: { fontSize: 26, lineHeight: 32, fontWeight: '600', marginTop: 8 },

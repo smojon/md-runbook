@@ -199,6 +199,7 @@ export const CodeCell = memo(function CodeCell(p: CodeCellProps) {
       delayLongPress={400}
       accessible={false}
     >
+      {p.join?.above || p.join?.below ? <View style={styles.joinBar} /> : null}
       <View style={styles.row}>
         <View style={styles.gutter}>
           {running ? (
@@ -655,9 +656,11 @@ function tokenText(tokens: readonly Token[], c: Palette) {
 
 const useStyles = themedStyles((c) => ({
   cell: { marginVertical: 8 },
-  // As one with the ↓ line above or the ↑ line below it.
-  joinAbove: { marginTop: 4 },
-  joinBelow: { marginBottom: 4 },
+  // As one with the ↓ line above or the ↑ line below it: no gap there, and their bar goes on
+  // beside the block (MarkdownView's `joined`, at the gutter's right edge).
+  joinAbove: { marginTop: 0, paddingTop: 4 },
+  joinBelow: { marginBottom: 0, paddingBottom: 4 },
+  joinBar: { position: 'absolute', left: 34 - 3, top: 0, bottom: 0, width: 3, backgroundColor: c.quoteBorder, pointerEvents: 'none' },
   row: { flexDirection: 'row' },
   gutter: { width: 34, alignItems: 'center', paddingTop: 6, gap: 6 },
   gutterButton: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 14 },
