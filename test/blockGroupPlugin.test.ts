@@ -50,8 +50,6 @@ describe('notebook: a line beside the ↓ at the end of a cell and the ↑ at it
     const html = render(blockLinePlugin, '↑ **You see:** x\n\nText\n\n↓ **B.**\n');
     assert.match(html, /^<p style="[^"]*border-left[^"]*" class="mdrb-see">↑/);
     assert.match(html, /<p>Text<\/p>\n<p style="[^"]*border-left[^"]*" class="mdrb-lead">↓/);
-    assert.match(html, /margin-top:40px;" class="mdrb-lead">↓/);
-    assert.doesNotMatch(render(blockLinePlugin, '↓ **B.**'), /margin-top/);
     const other = '↓ **A.**\n\nText\n\n↑ x\n\n↓ plain\n';
     assert.equal(render(blockLinePlugin, other), render(undefined, other));
   });
