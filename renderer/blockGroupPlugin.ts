@@ -95,8 +95,7 @@ const LINE = 'border-left:3px solid var(--vscode-textBlockQuote-border,#8888);pa
 
 /**
  * Notebook: a Markdown cell can't hold the code cell, so only its own part is marked, with the same
- * line at its left: a ↓ paragraph at its end (the block is below), a ↑ one at its start. A ↓ after
- * other text is further from it than from its block (VS Code's gap between cells is about 32px).
+ * line at its left: a ↓ paragraph at its end (the block is below), a ↑ one at its start.
  * `drawn` is called for each cell drawn (blockJoin.ts then moves its lines next to the code).
  */
 export function blockLinePlugin(md: MarkdownIt, drawn?: () => void): void {
@@ -108,7 +107,7 @@ export function blockLinePlugin(md: MarkdownIt, drawn?: () => void): void {
     }
     const last = tokens.length - 3;
     if (last >= 0 && paragraph(tokens, last, isLead)) {
-      tokens[last]!.attrJoin('style', `${LINE}margin-bottom:0;${last > 0 ? 'margin-top:40px;' : ''}`);
+      tokens[last]!.attrJoin('style', `${LINE}margin-bottom:0;`);
       tokens[last]!.attrJoin('class', LEAD_CLASS);
     }
     drawn?.();
