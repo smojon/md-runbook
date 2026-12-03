@@ -4,6 +4,8 @@
  * drawn as before. Kept free of DOM and VS Code APIs so it can be unit tested.
  */
 
+import { LEAD_CLASS, SEE_CLASS } from './blockMarks.js';
+
 /** The parts of markdown-it these plugins use. */
 interface Token {
   type: string;
@@ -95,12 +97,20 @@ const LINE = 'border-left:3px solid var(--vscode-textBlockQuote-border,#8888);pa
  * Notebook: a Markdown cell can't hold the code cell, so only its own part is marked, with the same
  * line at its left: a ↓ paragraph at its end (the block is below), a ↑ one at its start. A ↓ after
  * other text is further from it than from its block (VS Code's gap between cells is about 32px).
+ * `drawn` is called for each cell drawn (blockJoin.ts then moves its lines next to the code).
  */
-export function blockLinePlugin(md: MarkdownIt): void {
+export function blockLinePlugin(md: MarkdownIt, drawn?: () => void): void {
   md.core.ruler.push('mdrb_block_lines', (state) => {
     const tokens = state.tokens;
-    if (paragraph(tokens, 0, isSee)) tokens[0]!.attrJoin('style', `${LINE}margin-top:0;`);
+    if (paragraph(tokens, 0, isSee)) {
+      tokens[0]!.attrJoin('style', `${LINE}margin-top:0;`);
+      tokens[0]!.attrJoin('class', SEE_CLASS);
+    }
     const last = tokens.length - 3;
-    if (last >= 0 && paragraph(tokens, last, isLead)) tokens[last]!.attrJoin('style', `${LINE}margin-bottom:0;${last > 0 ? 'margin-top:40px;' : ''}`);
+    if (last >= 0 && paragraph(tokens, last, isLead)) {
+      tokens[last]!.attrJoin('style', `${LINE}margin-bottom:0;${last > 0 ? 'margin-top:40px;' : ''}`);
+      tokens[last]!.attrJoin('class', LEAD_CLASS);
+    }
+    drawn?.();
   });
 }
