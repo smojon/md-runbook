@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.41.0
 
+What's new:
 - **A ↓ line names its step.** A paragraph of its own right above a block
   (`↓ **List the cluster's namespaces.**`) is the step's name, after `name=`.
   - Steps, progress, questions, notifications and reports show it, in VS Code, the app and the CLI.
