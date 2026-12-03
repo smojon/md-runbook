@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.42.0
 
+What's new:
 - **The app has a Privacy Policy link** (start screen, ⋯). The policy is
   [docs/privacy.md](https://github.com/smojon/md-runbook/blob/main/docs/privacy.md).
 - **Android:** each release has its own version and build number. The app no longer asks for photos
