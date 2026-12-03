@@ -14,7 +14,7 @@ import { RunbookList } from '../screens/RunbookList';
 import { RunbookView } from '../screens/RunbookView';
 import { outputSettings, resetSettings } from '../settings/store';
 import { StepsList } from '../ui/StepsList';
-import { CHEAT_SHEET_URL } from '../helpLinks';
+import { CHEAT_SHEET_URL, PRIVACY_URL } from '../helpLinks';
 
 jest.mock('expo-router', () => ({
   Link: ({ children }: { children: unknown }) => children,
@@ -60,7 +60,7 @@ describe('the start screen’s ⋯', () => {
     await act(async () => {
       fireEvent.press(screen.getByTestId('home-more'));
     });
-    for (const id of ['openFile', 'scanCode', 'openLink', 'newRunbook', 'sample', 'cheatSheet', 'hosts'])
+    for (const id of ['openFile', 'scanCode', 'openLink', 'newRunbook', 'sample', 'cheatSheet', 'privacy', 'hosts'])
       expect(screen.getByTestId(`action-${id}`)).toBeTruthy();
     await act(async () => {
       fireEvent.press(screen.getByTestId('action-sample'));
@@ -73,6 +73,13 @@ describe('the start screen’s ⋯', () => {
       fireEvent.press(screen.getByTestId('action-cheatSheet'));
     });
     expect(open).toHaveBeenCalledWith(CHEAT_SHEET_URL);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('home-more'));
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('action-privacy'));
+    });
+    expect(open).toHaveBeenCalledWith(PRIVACY_URL);
     await act(async () => {
       fireEvent.press(screen.getByTestId('home-more'));
     });

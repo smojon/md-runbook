@@ -19,7 +19,7 @@ import { CertificateNotice } from './KeyCertificate';
 import { NewRunbookSheet } from '../ui/NewRunbookSheet';
 import { ActionsSheet, AppAction } from '../ui/ActionsSheet';
 import { HomeHeaderButtons } from '../ui/HomeHeader';
-import { CHEAT_SHEET_URL } from '../helpLinks';
+import { CHEAT_SHEET_URL, PRIVACY_URL } from '../helpLinks';
 
 export function RunbookList() {
   const styles = useStyles();
@@ -128,6 +128,7 @@ export function RunbookList() {
     }),
     action('sample', 'help', () => router.push({ pathname: '/runbook/[id]', params: { id: 'sample' } })),
     action('cheatSheet', 'help', () => void Linking.openURL(CHEAT_SHEET_URL)),
+    action('privacy', 'help', () => void Linking.openURL(PRIVACY_URL)),
     action('hosts', 'help', () => router.push('/hosts')),
   ];
   // The list is the screen's root, with automatic insets: on iOS the header is translucent and
