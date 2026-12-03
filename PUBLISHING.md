@@ -99,6 +99,39 @@ its APK is in each version's release (the Release workflow calls it).
 - Recommended: move both secrets into the environment `android-signing`, and allow only `v*`
   tags and `main` to use it.
 
+### Google Play
+
+The App Google Play workflow (`.github/workflows/app-play.yml`) builds, signs and uploads the
+app's `.aab` on each version tag. It goes to the internal testing track only. You publish to
+everyone, in Play Console. It is off until the variable `PLAY_UPLOAD` is `true`.
+
+Once, in this order:
+
+1. **Play Console:** create the app, package `dev.mdrunbook.app`.
+2. **App signing key:** on the Play app signing page, choose to provide a copy of your key, then give the one above.
+   An APK from GitHub and an install from Google Play then update each other.
+   - Do it before the first upload.
+3. **Upload key:** make a second key, alias `md-runbook-upload`, PKCS12. Keep an offline copy.
+   - Secrets in `android-signing`: `ANDROID_UPLOAD_KEYSTORE_BASE64` and
+     `ANDROID_UPLOAD_KEYSTORE_PASSWORD`.
+   - Variable `PLAY_UPLOAD_CERT_SHA256`: its certificate's SHA-256, lower case, no colons.
+4. **First upload, by hand:** run `gh workflow run app-play.yml --ref vX.Y.Z` with your release.
+   Upload the run's `md-runbook-play` file to internal testing.
+5. **Google Cloud:** a service account, and a Workload Identity provider for GitHub.
+   - Accept only this repository and its environment `google-play`.
+   - Let that identity use the service account. Make no key file.
+   - Turn on the Google Play Android Developer API and the IAM Service Account Credentials API.
+6. **Play Console, Users and permissions:** invite the service account. Allow it to release to
+   testing tracks of this app, nothing else.
+7. **GitHub:** an environment `google-play` for `v*` tags only. Then these repository variables:
+
+   | Variable | Value |
+   | --- | --- |
+   | `PLAY_WIF_PROVIDER` | `projects/NUMBER/locations/global/workloadIdentityPools/POOL/providers/ID` |
+   | `PLAY_SERVICE_ACCOUNT` | The service account's email |
+   | `PLAY_RELEASE_STATUS` | Leave out until the app was published once, then `completed` |
+   | `PLAY_UPLOAD` | `true`: uploads are on |
+
 ### Release environments
 
 - Set up environments as in
