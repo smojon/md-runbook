@@ -32,6 +32,7 @@ import { FenceOpen, isFenceClose, matchFenceOpen } from './fence';
 import { isCodeMeta, type ParsedDocument } from './model';
 import { LINE_RE } from './lines';
 import { isWhitespace } from './lineText';
+import { StepOptions, checkStepLines } from './stepLines';
 
 export const PROSE_LIMITS = {
   sentenceWords: 20,
@@ -162,7 +163,8 @@ export type ProseRule =
   | 'prose-list-lean'
   | 'prose-quote-source'
   | 'prose-repeat'
-  | 'prose-duplicate';
+  | 'prose-duplicate'
+  | 'prose-step';
 
 export interface ProseFinding {
   rule: ProseRule;
@@ -293,6 +295,8 @@ export interface ProseOptions {
   limits?: Partial<ProseLimits>;
   /** A box's labelled paragraph: its own limits (default 5 sentences, 100 words); false: no boxes. */
   boxes?: false | { sentences?: number; words?: number };
+  /** The ↓ and ↑ lines around blocks (stepLines.ts): checked once a runbook has a ↓ line; false: never. */
+  steps?: false | StepOptions;
 }
 
 /** The prose of a runbook, as units. Lines inside a unit are joined with \n (a unit's lines are consecutive). */
@@ -908,6 +912,7 @@ export function measureProse(text: string, options: ProseOptions = {}): ProseMea
   }
   // The average is no finding (it pushes towards choppy text); the ratchet still records it.
   const average = count > 0 ? total / count : 0;
+  if (options.steps !== false) found.push(...checkStepLines(text, options.steps));
   return { findings: found.sort((a, b) => a.line - b.line), count, average };
 }
 

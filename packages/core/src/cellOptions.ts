@@ -1,4 +1,4 @@
-import { CellChecks, MAX_EVERY_MS, MAX_RETRY, checkRefText, parseCapture, parseInterval, parseMatcher } from './checks';
+import { CellChecks, MAX_EVERY_MS, MAX_RETRY, Matcher, checkRefText, parseCapture, parseInterval, parseMatcher } from './checks';
 import { VarRef, findRefs } from './secrets';
 import { isKubeContextValue, kubeContextRefText, wantedKubeContext } from './kubeContext';
 import { OsName, parseOsList } from './os';
@@ -183,6 +183,22 @@ export function setInfoOption(info: string, key: string, value: string): string 
   });
   // Trailing blanks dropped as `replace(/[ \t]+$/, '')` did, without its quadratic backtracking.
   return found ? out : `${trimEndWith(info, isBlank)} ${key}=${value}`;
+}
+
+/**
+ * What a block checks, one line each, to show next to it: `Expects "Running"`, `Must not show
+ * /error/i`, `Exit 3 counts as success`. Patterns as written; nothing for a block without checks.
+ * Next to the ↑ line (what a reader sees) a reader can tell when the two disagree.
+ */
+export function checkLines(info: string): string[] {
+  const c = parseCellOptions(info).checks;
+  if (!c) return [];
+  const shown = (m: Matcher): string => (m.kind === 'text' ? `"${m.text}"` : String(m.re));
+  return [
+    ...(c.expect ? [`Expects ${shown(c.expect)}`] : []),
+    ...(c.expectNot ? [`Must not show ${shown(c.expectNot)}`] : []),
+    ...(c.expectExit !== undefined ? [`Exit ${c.expectExit} counts as success`] : []),
+  ];
 }
 
 /**

@@ -19,7 +19,7 @@ import { findBrowser, htmlToPdf } from './pdf';
 import { signCommand, verifyCommand } from './sign';
 import { qrCommand } from './qr';
 import { auditCommand } from './audit';
-import { ProseConfig, globToRegExp, proseConfig, proseRatchet, proseShow } from './prose';
+import { ProseConfig, fileOptions, globToRegExp, proseConfig, proseRatchet, proseShow, relativeName } from './prose';
 import { allowedAddresses, prepareReport, sendCliReport, verifyRunCommand } from './report';
 import { publishCommand, unpublishCommand } from './publish';
 import { relayConnectCommand } from './relayConnect';
@@ -346,7 +346,7 @@ export function lint(argv: readonly string[], out: (line: string) => void = (l) 
       failed = true;
       continue;
     }
-    for (const p of lintRunbook(fs.readFileSync(file, 'utf8'), { readRunbook: runbookReader(file), matchRunbooks: (glob) => matchRunbooks(file, glob), prose: config.options })) {
+    for (const p of lintRunbook(fs.readFileSync(file, 'utf8'), { readRunbook: runbookReader(file), matchRunbooks: (glob) => matchRunbooks(file, glob), prose: fileOptions(config, relativeName(file)) })) {
       if (proseOnly && !isProse(p)) continue;
       out(formatProblem(file, p));
       if (annotate) out(`::${p.severity === 'info' ? 'notice' : p.severity} file=${file},line=${p.line + 1}::${p.message.replace(/\r?\n/g, ' ')}`);

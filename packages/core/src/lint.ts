@@ -494,7 +494,9 @@ export function lintRunbook(text: string, options: LintOptions = {}): LintProble
     const strict = fm?.prose === 'strict';
     const limits = proseLimits(options.prose);
     for (const f of measureProse(text, options.prose).findings) {
-      const cell = markupCellAt(doc, f.line);
+      // A block without its ↓ line: on the block's fence line.
+      const block = locs.find((l) => l.line === f.line);
+      const cell = block ? { index: block.cellIndex } : markupCellAt(doc, f.line);
       let severity: LintSeverity = strict ? 'warning' : 'info';
       let message = f.message;
       if (strict && f.rule === 'prose-sentence') {

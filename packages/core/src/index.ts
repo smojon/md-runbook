@@ -111,6 +111,8 @@ export {
 } from './estimate';
 export { cellJoins, leadOf, leadText, stepLeads } from './lead';
 export type { CellJoin } from './lead';
+export { STEP_READING, STEP_VERBS, STEP_WORDS, checkStepLines, hasStepLines, stepWords } from './stepLines';
+export type { StepOptions } from './stepLines';
 export { cellRunStatus, runProgressLine, spokenSteps, stepFailed, stepOfTotal, unnumberedStep } from './runStatus';
 export type { CellRunInput, CellRunStatus, RunLine, RunLineInput } from './runStatus';
 export { Heading, headingsOf, runbookTitle, withoutFrontMatter } from './title';

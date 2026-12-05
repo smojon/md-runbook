@@ -238,6 +238,51 @@ A quotation is in `“…”`, `«…»` or `"…"`. A straight `"` opens after 
 > — The team's runbook policy
 ```
 
+### Step lines
+
+A runbook that names its steps with ↓ lines ([syntax](../syntax.md)) gets these checks too. A
+reader then sees what each block does, and which block a text is about.
+
+````markdown
+↓ **List the cluster's namespaces.**
+
+```bash
+kubectl get namespaces
+```
+
+↑ **You see:** only the cluster's own namespaces.
+````
+
+| Rule | Message |
+|---|---|
+| A ↓ line right above each block; adjacent `os=` blocks share one, above the first | `No ↓ line above this block: say what it does (…)` |
+| The ↓ line is one bold text | `The ↓ line is one bold text: ↓ **List the pods.**` |
+| It starts with a verb | `Start the ↓ line with a verb ("Only" is not in the list)` |
+| At most 20 words (a code span or a link counts as one) | `24 words in the ↓ line, at most 20` |
+| A block that changes something (`kubectl delete`, `helm install`, `git push`, `curl -X POST`, …) doesn't start with a reading verb (`Show`, `List`, `Check`, …) | `The ↓ line says "Show", but the block changes something` |
+| Text right after a block starts with `↑ **You see:**`. A heading, a manual step, a box, the next ↓ line or block, or the block's shown output may follow too | `Text after a block: start it with ↑ **You see:**` |
+
+- The checks start once one block of the runbook has a ↓ line. Other runbooks are not checked.
+- The checks can't tell whether the sentence is true: a person reads that.
+- In the editor and the app they are prose notes. They are on the block, or on the ↓ line.
+- The ratchet counts them under the key `steps`.
+
+`.md-runbook-prose.json` can check files that have no ↓ line yet, and set the verbs and the
+limit:
+
+```json
+{ "steps": { "files": ["runbooks/**"], "words": 20, "verbs": ["inspect"], "reading": ["show", "list"] } }
+```
+
+| Key | What | Default |
+|---|---|---|
+| `files` | Checked always, even without a ↓ line (globs); `"steps": true` checks every file | none |
+| `words` | Words a ↓ line has at most | 20 |
+| `verbs` | The verbs a ↓ line may start with, besides the reading ones | about 120 verbs, from `add` to `write` (`STEP_VERBS` in [`stepLines.ts`](../../packages/core/src/stepLines.ts)) |
+| `reading` | The verbs of a block that only reads | `ask`, `check`, `compare`, `count`, `find`, `list`, `look`, `print`, `query`, `read`, `search`, `show` |
+
+`"steps": false` turns the step checks off.
+
 ## A whole repository
 
 Any Markdown file can be checked for prose. `--prose-only` leaves out the runbook checks, so
@@ -257,7 +302,7 @@ md-runbook lint --prose-baseline .github/prose-baseline.json --update-baseline  
 
 - It reads the `.md` files git tracks (or the files you name), from the repository root.
 - The baseline records, per file, the long sentences, the long paragraphs, the average, the
-  phrases, the repeats and the duplicates. Only files with a finding are in it; any other file
+  phrases, the repeats, the duplicates and the step lines. Only files with a finding are in it; any other file
   must have none.
 - A long sentence counts here only past 25 words (`strictSentenceWords`), where `prose: strict`
   warns. One of 21 to 25 words stays a hint in the editor and doesn't fail the check.
@@ -298,6 +343,7 @@ Over many files it also finds text said in several places:
 | `labels` | Dropped at the start of a paragraph or item before counting (regexes): callout labels such as `🔑 **Key point** · ` | an optional emoji, a bold label, then ` · `, ` — `, ` – ` or `:`; `[]` turns it off |
 | `limits` | The limits below; any may be left out | the defaults below |
 | `boxes` | A box's labelled paragraph: `{"sentences": n, "words": n}`, or `false` for no boxes | 5 sentences, 100 words |
+| `steps` | The step lines: see [Step lines](#step-lines) | checked once a runbook has a ↓ line |
 
 Limits, each a positive whole number (anything else is an error):
 

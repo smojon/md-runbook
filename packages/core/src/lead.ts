@@ -60,6 +60,16 @@ export function leadText(paragraph: string): string | undefined {
 /** The name in the last paragraph of `markdown` (the text right above a block), when it is a ↓ line. */
 export function leadOf(markdown: string): string | undefined {
   if (!markdown.includes(LEAD_MARK)) return undefined;
+  const p = lastParagraph(markdown);
+  return p === undefined || p.comment ? undefined : leadText(p.text);
+}
+
+/**
+ * The last paragraph of `markdown` (the text right above a block), its lines joined with spaces,
+ * and its first line (0-based). Undefined when there is none: blank, a heading or a fence last, or
+ * code indented 4 or more. `comment`: it holds an HTML comment (maybe hidden text, so no name).
+ */
+export function lastParagraph(markdown: string): { text: string; line: number; comment: boolean } | undefined {
   const lines = markdown.split(LINE_RE);
   let end = lines.length;
   while (end > 0 && lines[end - 1]!.trim() === '') end--;
@@ -76,10 +86,10 @@ export function leadOf(markdown: string): string | undefined {
   });
   while (start > 0 && lines[start - 1]!.trim() !== '' && !fenced[start - 1] && !atxHeading(lines[start - 1]!)) start--;
   const paragraph = lines.slice(start, end);
-  // Indented 4 or more: code. With a comment in it: maybe hidden text, so no name.
+  // Indented 4 or more: code.
   if (paragraph.length === 0 || /^(?: {4}|\t)/.test(paragraph[0]!)) return undefined;
   const text = paragraph.map((l) => l.trim()).join(' ');
-  return text.includes('<!--') || text.includes('-->') ? undefined : leadText(text);
+  return { text, line: start, comment: text.includes('<!--') || text.includes('-->') };
 }
 
 /**

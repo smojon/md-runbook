@@ -23,9 +23,11 @@ export interface ProseNumbers {
   phrases?: number;
   repeats?: number;
   duplicates?: number;
+  /** Blocks without the ↓ and ↑ lines they need (stepLines.ts). */
+  steps?: number;
 }
 
-type Key = 'sentences' | 'units' | 'phrases' | 'repeats' | 'duplicates';
+type Key = 'sentences' | 'units' | 'phrases' | 'repeats' | 'duplicates' | 'steps';
 const KEY_OF: Record<ProseRule, Key> = {
   'prose-sentence': 'sentences',
   'prose-paragraph': 'units',
@@ -42,8 +44,9 @@ const KEY_OF: Record<ProseRule, Key> = {
   'prose-quote-source': 'phrases',
   'prose-repeat': 'repeats',
   'prose-duplicate': 'duplicates',
+  'prose-step': 'steps',
 };
-const KEYS: readonly Key[] = ['sentences', 'units', 'phrases', 'repeats', 'duplicates'];
+const KEYS: readonly Key[] = ['sentences', 'units', 'phrases', 'repeats', 'duplicates', 'steps'];
 
 /** The config file at the repository root: {"exclude": ["CLAUDE.md", "tests/fixtures/**"]}. */
 export const PROSE_CONFIG = '.md-runbook-prose.json';
@@ -71,8 +74,39 @@ export function globToRegExp(glob: string): RegExp {
 export interface ProseConfig {
   /** Files left out: --exclude GLOB and the config file's "exclude". */
   exclude: string[];
-  /** The config file's "skipLines", "labels" (regexes), "limits" and "boxes": how this repository writes. */
+  /** The config file's "skipLines", "labels" (regexes), "limits", "boxes" and "steps": how this repository writes. */
   options: ProseOptions;
+  /** "steps": {"files": [globs]} (true: every file): checked for step lines even without a ↓ line. */
+  stepFiles?: RegExp[];
+}
+
+/** The options for one file (as git names it): its step lines checked always when "steps" names it. */
+export function fileOptions(config: ProseConfig, name: string): ProseOptions {
+  const steps = config.options.steps;
+  if (steps === false || !config.stepFiles?.some((r) => r.test(name.split(path.sep).join('/')))) return config.options;
+  return { ...config.options, steps: { ...steps, always: true } };
+}
+
+/** "steps": true, false, or {"files": [globs], "words": 20, "verbs": [...], "reading": [...]}. */
+function readSteps(v: unknown): { steps?: ProseOptions['steps']; files?: RegExp[] } {
+  if (v === undefined) return {};
+  if (v === false) return { steps: false };
+  if (v === true) return { steps: {}, files: [/^/] };
+  const shape = '"steps" must be true, false or an object such as {"files": ["runbooks/**"], "words": 20}';
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error(`${PROSE_CONFIG}: ${shape}`);
+  const steps: { words?: number; verbs?: string[]; reading?: string[] } = {};
+  let files: RegExp[] | undefined;
+  for (const [k, value] of Object.entries(v)) {
+    const strings = (): string[] => {
+      if (!Array.isArray(value) || value.some((e) => typeof e !== 'string')) throw new Error(`${PROSE_CONFIG}: "steps.${k}" must be a list of strings`);
+      return value as string[];
+    };
+    if (k === 'words') steps.words = whole('"steps.words"', value);
+    else if (k === 'verbs' || k === 'reading') steps[k] = strings();
+    else if (k === 'files') files = strings().map(globToRegExp);
+    else throw new Error(`${PROSE_CONFIG}: unknown "steps" key "${k}" (expected files, words, verbs, reading)`);
+  }
+  return { steps, ...(files ? { files } : {}) };
 }
 
 /** A positive whole number, or an error that names the key. */
@@ -130,9 +164,17 @@ export function proseConfig(excludeFlags: readonly string[], cwd = process.cwd()
   const labels = regexes('labels');
   const limits = readLimits(data?.limits);
   const boxes = readBoxes(data?.boxes);
+  const { steps, files } = readSteps(data?.steps);
   return {
     exclude: [...excludeFlags, ...(list('exclude') ?? [])],
-    options: { ...(skipLines ? { skipLines } : {}), ...(labels ? { labels } : {}), ...(limits ? { limits } : {}), ...(boxes !== undefined ? { boxes } : {}) },
+    options: {
+      ...(skipLines ? { skipLines } : {}),
+      ...(labels ? { labels } : {}),
+      ...(limits ? { limits } : {}),
+      ...(boxes !== undefined ? { boxes } : {}),
+      ...(steps !== undefined ? { steps } : {}),
+    },
+    ...(files ? { stepFiles: files } : {}),
   };
 }
 
@@ -194,6 +236,7 @@ export function proseWorse(now: ProseNumbers, before: ProseNumbers | undefined, 
   if ((now.phrases ?? 0) > was('phrases')) problems.push(`${now.phrases} phrases to cut (was ${was('phrases')})`);
   if ((now.repeats ?? 0) > was('repeats')) problems.push(`${now.repeats} sentences said twice (was ${was('repeats')})`);
   if ((now.duplicates ?? 0) > was('duplicates')) problems.push(`${now.duplicates} passages said in ${PROSE_LIMITS.duplicateFiles} files or more (was ${was('duplicates')})`);
+  if ((now.steps ?? 0) > was('steps')) problems.push(`${now.steps} ↓ or ↑ lines missing or wrong (was ${was('steps')})`);
   return problems;
 }
 
@@ -211,7 +254,7 @@ function lowered(now: ProseNumbers, before: ProseNumbers | undefined, l: ProseLi
     units: Math.min(now.units, limits.units),
     average: Math.min(now.average, Math.max(limits.average, l.averageWords)),
   };
-  for (const k of ['phrases', 'repeats', 'duplicates'] as const) {
+  for (const k of ['phrases', 'repeats', 'duplicates', 'steps'] as const) {
     const v = Math.min(now[k] ?? 0, limits[k] ?? 0);
     if (v > 0) n[k] = v;
   }
@@ -240,7 +283,9 @@ function readBaseline(file: string): Record<string, ProseNumbers> {
   return data as Record<string, ProseNumbers>;
 }
 
-const relative = (file: string): string => path.relative(process.cwd(), path.resolve(file)).split(path.sep).join('/');
+/** A file's name as git gives it here: relative to the current folder, with `/`. */
+export const relativeName = (file: string): string => path.relative(process.cwd(), path.resolve(file)).split(path.sep).join('/');
+const relative = relativeName;
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
 export interface RatchetOptions {
@@ -280,7 +325,7 @@ export function proseRatchet(o: RatchetOptions): number {
       continue;
     }
     const text = fs.readFileSync(name, 'utf8');
-    read.set(name, { text, measured: measureFile(text, o.config.options) });
+    read.set(name, { text, measured: measureFile(text, fileOptions(o.config, name)) });
   }
   addDuplicates(read, o.config.options);
   const current = new Map<string, Measured>([...read].map(([name, f]) => [name, f.measured]));
@@ -348,7 +393,7 @@ export function proseShow(globs: readonly string[], config: ProseConfig, out: (l
   const read = new Map<string, { text: string; measured: Measured }>();
   for (const name of tracked) {
     const text = fs.readFileSync(name, 'utf8');
-    read.set(name, { text, measured: match.test(name) ? measureFile(text, config.options) : { findings: [], numbers: { sentences: 0, units: 0, average: 0 }, count: 0 } });
+    read.set(name, { text, measured: match.test(name) ? measureFile(text, fileOptions(config, name)) : { findings: [], numbers: { sentences: 0, units: 0, average: 0 }, count: 0 } });
   }
   addDuplicates(read, config.options);
   for (const name of names) {

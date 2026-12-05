@@ -108,7 +108,7 @@ Tokens are separated by spaces or tabs. There are three forms:
 | `env.NAME=value` | any | Environment variable for this cell. |
 | `on-failure="Rollback"` | a step's name | When this block fails, its cell and its row in the Steps view offer to run the step with that `name=` (a rollback, a cleanup). Nothing runs by itself. |
 | `name="…"` | any | Step name, copied into the output marker as `name=`. Without it, the block is called by the ↓ line right above it (`↓ **List the namespaces.**`, a paragraph of its own, all bold). Without one, a block that is the only one under a `##` (or deeper) heading is called by that heading, else by its first line. |
-| `expect=MATCH` | text or `/regex/flags` | Cell fails unless the output contains the text / matches the regex. |
+| `expect=MATCH` | text or `/regex/flags` | Cell fails unless the output contains the text / matches the regex. The notebook and the app show the checks under the block, as written: `Expects /Running/`. |
 | `expect-not=MATCH` | text or `/regex/flags` | Cell fails if the output contains / matches it. |
 | `expect-exit=N` | integer | Exit code N counts as success instead of 0. |
 | `capture=NAME` or `capture=NAME:/regex/flags` | variable name | Keep stdout (trimmed), or the first group of the first match (the whole match without a group), as `${out:NAME}` for later cells. Several allowed. |

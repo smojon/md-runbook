@@ -16,7 +16,7 @@ import {
   shellKindForLanguage,
 } from '@md-runbook/core';
 import type { CellJoin } from '@md-runbook/core';
-import { parseCellOptions, rewriteInfoTokens } from '@md-runbook/core/cellOptions';
+import { checkLines, parseCellOptions, rewriteInfoTokens } from '@md-runbook/core/cellOptions';
 import { CALL_LABEL_KEYS, callLabel, isCallLanguage } from '@md-runbook/core/call';
 import { parseInterval } from '@md-runbook/core/checks';
 import { cellRunStatus } from '@md-runbook/core/runStatus';
@@ -38,6 +38,9 @@ import type { LintProblem } from '../runbooks/lint';
 import { hasRefs } from '../runbooks/copyLine';
 import type { StepMarks } from '../runbooks/stepMarks';
 import { TimeBar, useNow } from '../ui/TimeBar';
+
+/** The options the checks line shows (checkLines). */
+const CHECK_KEYS: ReadonlySet<string> = new Set(['expect', 'expect-not', 'expect-exit']);
 
 export interface CellRun {
   live: string;
@@ -149,10 +152,14 @@ export const CodeCell = memo(function CodeCell(p: CodeCellProps) {
   const what = isCodeMeta(cell.meta) && isCallLanguage(cell.languageId) ? callLabel(cell.meta.info, cell.value) : undefined;
   // The fence options as written, but estimate= once: the chip beside them shows it. A call's
   // name=, src= and section= once too: its label shows them.
+  // What the block checks: a line of its own under the options (they leave it out), as in VS Code.
+  const checks = isCodeMeta(cell.meta) ? checkLines(cell.meta.info) : [];
   const shownElsewhere = (key: string): boolean =>
-    (key === 'estimate' && estimate !== undefined) || (what !== undefined && CALL_LABEL_KEYS.has(key));
+    (key === 'estimate' && estimate !== undefined) ||
+    (what !== undefined && CALL_LABEL_KEYS.has(key)) ||
+    (checks.length > 0 && CHECK_KEYS.has(key));
   const info = isCodeMeta(cell.meta)
-    ? estimate !== undefined || what !== undefined
+    ? estimate !== undefined || what !== undefined || checks.length > 0
       ? rewriteInfoTokens(cell.meta.info, (tok) => (shownElsewhere(tok.key.toLowerCase()) ? '' : undefined))
       : cell.meta.info
     : cell.languageId;
@@ -403,6 +410,12 @@ export const CodeCell = memo(function CodeCell(p: CodeCellProps) {
           </Pressable>
         ) : null}
       </View>
+      {checks.length > 0 ? (
+        <View testID={`cell-${index}-checks`} accessible accessibilityLabel={checks.join('. ')} style={styles.checks}>
+          <Codicon name="pass" size={12} color={c.muted} />
+          <Text style={styles.statusText}>{checks.join(' · ')}</Text>
+        </View>
+      ) : null}
       {/* Why it doesn't run here: a line of its own (beside the options it was squeezed to a sliver). */}
       {!can.ok ? (
         <Text testID={`cell-${index}-why`} style={[styles.why, (can.why === 'proposed' || can.why === 'unverified') && styles.whyProposed]}>
@@ -703,6 +716,7 @@ const useStyles = themedStyles((c) => ({
   callLabel: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   statusText: { fontSize: 12, color: c.muted, flexShrink: 1 },
   lineHint: { fontSize: 12, color: c.muted, marginLeft: 38, paddingHorizontal: 4, paddingTop: 2 },
+  checks: { flexDirection: 'row', alignItems: 'center', gap: 4, marginLeft: 38, paddingHorizontal: 4, paddingTop: 2 },
   why: { fontSize: 12, lineHeight: 17, color: c.muted, marginLeft: 38, paddingHorizontal: 4, paddingTop: 2 },
   whyProposed: { color: c.warningText },
   problems: { marginLeft: 38, paddingHorizontal: 4, paddingTop: 4, gap: 6 },

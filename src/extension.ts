@@ -24,6 +24,7 @@ import { PreflightSources, registerStepsView } from './stepsView';
 import { registerCurrentRunbook } from './currentRunbook';
 import { registerFailedActions } from './failedActions';
 import { registerStepMarks } from './stepMarks';
+import { registerCheckLine } from './checkLine';
 import { registerOpenHint } from './openHint';
 import { registerNotifications } from './notify';
 import { registerRemoteHosts } from './remoteHosts';
@@ -129,6 +130,7 @@ export function activate(context: vscode.ExtensionContext): MarkdownPreview {
   registerCurrentRunbook(context);
   registerFailedActions(context);
   registerStepMarks(context);
+  registerCheckLine(context);
   registerOpenHint(context);
   // What a step will need before it runs: the Steps view's preflight line, and the agent-mode tools.
   const preflight: PreflightSources = { confirmation: (cell, source) => safety.confirmation(cell, source), values: (nb, source) => secrets.values(nb, source) };

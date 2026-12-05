@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+What's new:
+- **Lint checks the ↓ and ↑ lines,** once a runbook names its steps with them.
+  - A ↓ line above each block: a verb first, at most 20 words, no `Show` on a block that changes
+    something.
+  - `↑ **You see:**` first in the text after a block.
+  - Prose notes in the editor and the app; the ratchet counts them under `steps`.
+  - `.md-runbook-prose.json` `"steps"` checks files without a ↓ line too, and sets the verbs and the limit.
+- **What a block checks shows under it,** in the notebook and the app: `Expects /Running/`,
+  `Must not show "error"`, `Exit 3 counts as success`. Next to the ↑ line, a reader can tell when the
+  two disagree.
+
 ## 0.42.0
 
 What's new:
