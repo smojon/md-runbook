@@ -411,9 +411,11 @@ export const CodeCell = memo(function CodeCell(p: CodeCellProps) {
         ) : null}
       </View>
       {checks.length > 0 ? (
-        <View testID={`cell-${index}-checks`} accessible accessibilityLabel={checks.join('. ')} style={styles.checks}>
+        <View accessible accessibilityLabel={checks.join('. ')} style={styles.checks}>
           <Codicon name="pass" size={12} color={c.muted} />
-          <Text style={styles.statusText}>{checks.join(' · ')}</Text>
+          <Text testID={`cell-${index}-checks`} style={styles.statusText}>
+            {checks.join(' · ')}
+          </Text>
         </View>
       ) : null}
       {/* Why it doesn't run here: a line of its own (beside the options it was squeezed to a sliver). */}

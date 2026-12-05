@@ -916,7 +916,9 @@ describe('the VS Code-like runbook view', () => {
   it('shows the last result of a cell and the language with its options', async () => {
     await render(<RunbookView id="sample" />);
     expect(screen.getByTestId('cell-1-status').props.accessibilityLabel).toBe('Succeeded');
-    expect(screen.getByText('bash expect="/active \\(running\\)/"')).toBeTruthy();
+    // The checks have a line of their own (checkLine.test.tsx): the options leave them out.
+    expect(screen.getByTestId('cell-1-checks')).toHaveTextContent('Expects /active \\(running\\)/');
+    expect(screen.queryByText('bash expect="/active \\(running\\)/"')).toBeNull();
   });
 
   it('a tap on a line opens its actions; Run line runs that command only', async () => {
