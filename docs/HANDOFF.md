@@ -58,6 +58,20 @@ State of the project for whoever picks it up next (person or new Claude session)
   - Needs Settings → Actions → General → *Allow GitHub Actions to create and approve pull
     requests* (on since 2026-10-29).
   - An update can also need an advisory taken off `e2e/audit.mjs`.
+- **How long a new package version waits** (decided 2026-12-06):
+
+  | Update | Wait |
+  |---|---|
+  | Routine | 7 days |
+  | Security fix in build or test tools only | 7 days |
+  | High or critical fix in shipped code (extension, CLI, app, gate, relay, images) | 2 days |
+  | Flaw exploited in the wild that reaches our code | same day |
+
+  - A fix taken early: read the package's diff first, and check it was published with
+    provenance (trusted publishing).
+  - Why: a malicious version is usually pulled within hours, while a flaw takes about 80 days
+    to be exploited (median). A rule that lets every "fix" through at once would let in malware
+    named as a fix.
 - **Relay:** `apps/relay` lets the web app reach SSH servers (WebSocket to TCP, protocol v1,
   allowlist and tokens; its README). It is a separate npm project with a Dockerfile. Its README
   has the steps for a free Oracle Cloud VM.
