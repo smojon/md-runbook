@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.43.0
 
 What's new:
 - **Lint checks the ↓ and ↑ lines,** once a runbook names its steps with them.
