@@ -6,13 +6,9 @@
 //   node e2e/audit.mjs
 import { execFileSync } from 'node:child_process';
 
-// (GHSA-fc5q-39xc-vjpf, picomatch, was here until GitHub withdrew it on 2026-11-18.)
-const REVIEWED = {
-  // cross-spawn < 7.1.0: command injection on Windows, through batch files. Only the build and test
-  // tools use it (Expo CLI, Metro, jest), the app doesn't have it. The fix (2026-11-28) is taken
-  // once it is 7 days old: update cross-spawn and remove this on 2026-12-06.
-  'GHSA-ghv9-86vm-4v8m': 'cross-spawn',
-};
+// (GHSA-fc5q-39xc-vjpf, picomatch, was here until GitHub withdrew it on 2026-11-18;
+// GHSA-ghv9-86vm-4v8m, cross-spawn, until 7.1.2 on 2026-12-06.)
+const REVIEWED = {};
 
 let out;
 try {

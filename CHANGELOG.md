@@ -12,6 +12,11 @@ What's new:
 - **What a block checks shows under it,** in the notebook and the app: `Expects /Running/`,
   `Must not show "error"`, `Exit 3 counts as success`. Next to the ↑ line, a reader can tell when the
   two disagree.
+- **Dependencies, for security alerts** (build and test tools only, not in the app or extension):
+  - `glob` 14.0.6 and `minimatch` 11.0.9 in the build and publishing tools.
+  - `cross-spawn` 7.1.2 in the app's build tools: before 7.1.0, Windows batch files could run other
+    commands.
+  - `terser` 5.51.4 in the app's build tools.
 
 ## 0.42.0
 
