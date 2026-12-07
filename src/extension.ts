@@ -34,6 +34,7 @@ import { registerLinkHandler } from './linkHandler';
 import { NOTEBOOK_TYPE, RunbookSerializer } from './serializer';
 import { registerSessions } from './session';
 import { registerSigning } from './signing';
+import { registerDerive } from './deriveCommands';
 import { registerLibraryPublish } from './libraryPublish';
 import { registerLibraryView } from './libraryView';
 import { registerTrustedSigners } from './trustedSigners';
@@ -166,6 +167,7 @@ export function activate(context: vscode.ExtensionContext): MarkdownPreview {
   registerToolbarButtons(context);
   registerLint(context);
   registerSigning(context);
+  registerDerive(context);
   registerLibraryPublish(context);
   registerTrustedSigners(context, registerLibraryView(context, isTestMode(context)));
   registerOpenInApp(context);

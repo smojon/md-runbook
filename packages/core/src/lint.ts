@@ -15,6 +15,7 @@ import { findRefs, frontMatterEnvEntry, parseFrontMatter, reportAddressProblem }
 import { POWERSHELLS, UNIX_SHELLS, parseShells, shellKindForLanguage } from './shellKind';
 import { frontMatterProblems, hiddenCharacterProblems, readSignature, signedStatus } from './signing';
 import { CALL_OPTIONS, NOT_ON_A_CALL, callBodyComment, callRefs, checkCall, isCallLanguage, isDynamicSrc, isEmptyCallBody, parseCall, srcGlob } from './call';
+import { baseLine, baseOf, baseStatus, formatBaseChanges, isBaseAddress, isBehindBase } from './derive';
 import { partProblems } from './parts';
 import { ProseOptions, markupCellAt, measureProse, proseLimits, sentenceMessage } from './prose';
 import { LINE_RE } from './lines';
@@ -37,6 +38,10 @@ export interface LintProblem {
   /** A call with an empty body: this comment, inserted as its body's first line, says what it runs (a Quick Fix). */
   addComment?: string;
 }
+
+/** A derived runbook whose base changed since (info), and one whose base file is not there (warning). */
+export const BASE_BEHIND = 'base-behind';
+export const BASE_MISSING = 'base-missing';
 
 /** The code of a runbook call whose body is empty: info, never a prose finding. */
 export const CALL_EMPTY_BODY = 'call-empty-body';
@@ -486,6 +491,26 @@ export function lintRunbook(text: string, options: LintOptions = {}): LintProble
   } else {
     const at = signatureLine(text);
     if (at >= 0) problems.push({ severity: 'error', line: at, message: 'the signature block is damaged (sign the runbook again)' });
+  }
+
+  // A derived runbook (derive.ts): its base must be there, and a base that changed since is a note.
+  const base = baseOf(text);
+  if (base !== undefined && !isBaseAddress(base) && options.readRunbook) {
+    const baseText = options.readRunbook(base);
+    if (baseText === undefined) {
+      problems.push({ severity: 'warning', code: BASE_MISSING, line: baseLine(text), message: `base: ${base}: no such file (relative to this runbook)` });
+    } else if (baseText !== null) {
+      const s = baseStatus(text, baseText);
+      if (isBehindBase(s)) {
+        const conflicts = s.conflicts.length > 0 ? `${s.base.length > 0 ? ', ' : ''}${s.conflicts.length} conflict${s.conflicts.length === 1 ? '' : 's'}` : '';
+        problems.push({
+          severity: 'info',
+          code: BASE_BEHIND,
+          line: baseLine(text),
+          message: `The base changed since this runbook was derived or last updated: ${s.base.length > 0 ? formatBaseChanges(s.base) : ''}${conflicts}. Update from Base pulls it (md-runbook base FILE --update).`,
+        });
+      }
+    }
   }
 
   // Prose (prose.ts): info, warnings with `prose: strict`, none with `prose: off`. Under strict a

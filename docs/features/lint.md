@@ -18,7 +18,9 @@ option on purpose, to show a marker.
 | A front matter `mode:`, `timeout:` or `cwd:` value that is ignored (`mode: sometimes`) | warning |
 | A front matter `shell:` name that is ignored: unknown (`fish`), a path (`/bin/zsh`), or a second one for the same cells | warning |
 | A front matter `prose:` value that is ignored (`prose: loud`) | warning |
+| A `base:` that names a file that doesn't exist ([derived runbooks](derive.md)) | warning |
 | A runbook call with an empty body: a plain Markdown viewer shows an empty box (see below) | info |
+| The base of a [derived runbook](derive.md) changed since it was derived or last updated | info |
 | Prose that could be shorter: see [Prose](#prose) | info (`prose: strict`: warning) |
 
 ## In the editor

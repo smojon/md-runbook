@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+What's new:
+- **A runbook derived from a base** ([docs](docs/features/derive.md)): a project's own copy of a
+  standard runbook that keeps the link.
+  - `md-runbook derive BASE NEW` writes it. `base:` in its front matter names the base, and a
+    comment at its end records the base's parts.
+  - `md-runbook base FILE` says what the project changed and what the base changed since. Exit
+    code 1 when the base moved: a check for CI.
+  - `md-runbook base FILE --update` pulls the base's changes and keeps the project's. A part
+    changed on both sides is a conflict: `--conflicts mine` or `--conflicts base` settles it.
+  - VS Code, Share ▾: **New Runbook from This Base…**, **Compare with Base**, **Update from Base**.
+  - Lint notes a base that changed, and warns about a `base:` that names no file.
+  - Nothing updates by itself, and the base is never read when the runbook runs.
+
 ## 0.43.0
 
 What's new:

@@ -165,6 +165,14 @@ Setup: The lab: Rancher Desktop's Kubernetes (ka4), about 10 GB is already up - 
 (CI that must clean up). `--from 23 --setup` resumes and brings the setup back first if it is
 down; `--setup-always` and `--no-setup` override the check.
 
+## Derived runbooks
+
+See [A runbook derived from a base](derive.md):
+
+- `md-runbook derive BASE NEW` makes a project's own copy of a base runbook that keeps the link.
+- `md-runbook base FILE` says what each side changed since. It exits with 1 when the base moved.
+- `md-runbook base FILE --update` pulls the base's changes and keeps the project's.
+
 ## Checking without running
 
 `md-runbook lint file.md…` checks runbooks without running anything; see

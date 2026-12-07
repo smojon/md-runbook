@@ -23,6 +23,7 @@ import { ProseConfig, fileOptions, globToRegExp, proseConfig, proseRatchet, pros
 import { allowedAddresses, prepareReport, sendCliReport, verifyRunCommand } from './report';
 import { publishCommand, unpublishCommand } from './publish';
 import { relayConnectCommand } from './relayConnect';
+import { baseCommand, deriveCommand } from './base';
 import { parseFrontMatter } from '@md-runbook/core/secrets';
 
 declare const MD_RUNBOOK_VERSION: string | undefined;
@@ -32,6 +33,8 @@ const USAGE = `Usage: md-runbook run <file.md> [options]
        md-runbook lint --prose-baseline FILE [--update-baseline] [file.md...]
        md-runbook lint --prose-show GLOB [GLOB…]
        md-runbook estimate <file.md>...                (how long each section takes, by estimate=)
+       md-runbook derive <base.md> <new.md>            (a runbook of your own that keeps the link to its base)
+       md-runbook base <file.md>... [--update]         (what the base changed since; see md-runbook base --help)
        md-runbook sign <file.md> --key KEY [options]   (see md-runbook sign --help)
        md-runbook verify <file.md> [--allowed-signers FILE]
        md-runbook verify-run <envelope.json> --allowed-runners FILE   (a signed run report)
@@ -409,6 +412,8 @@ export function estimate(argv: readonly string[], out: (line: string) => void = 
 export async function main(argv: readonly string[]): Promise<number> {
   if (argv[0] === 'lint') return lint(argv.slice(1));
   if (argv[0] === 'estimate') return estimate(argv.slice(1));
+  if (argv[0] === 'derive') return deriveCommand(argv.slice(1));
+  if (argv[0] === 'base') return baseCommand(argv.slice(1));
   if (argv[0] === 'sign') return signCommand(argv.slice(1));
   if (argv[0] === 'verify') return verifyCommand(argv.slice(1));
   if (argv[0] === 'verify-run') return verifyRunCommand(argv.slice(1));

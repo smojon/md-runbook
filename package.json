@@ -620,6 +620,24 @@
         "icon": "$(key)"
       },
       {
+        "command": "mdRunbook.deriveRunbook",
+        "title": "New Runbook from This Base…",
+        "category": "md-runbook",
+        "icon": "$(repo-forked)"
+      },
+      {
+        "command": "mdRunbook.compareWithBase",
+        "title": "Compare with Base",
+        "category": "md-runbook",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "mdRunbook.updateFromBase",
+        "title": "Update from Base",
+        "category": "md-runbook",
+        "icon": "$(repo-pull)"
+      },
+      {
         "command": "mdRunbook.library.refresh",
         "title": "Refresh Library",
         "category": "md-runbook",
@@ -997,6 +1015,18 @@
         },
         {
           "command": "mdRunbook.signRunbook",
+          "when": "notebookType == md-runbook || resourceExtname == .md"
+        },
+        {
+          "command": "mdRunbook.deriveRunbook",
+          "when": "notebookType == md-runbook || resourceExtname == .md"
+        },
+        {
+          "command": "mdRunbook.compareWithBase",
+          "when": "notebookType == md-runbook || resourceExtname == .md"
+        },
+        {
+          "command": "mdRunbook.updateFromBase",
           "when": "notebookType == md-runbook || resourceExtname == .md"
         },
         {
@@ -1709,6 +1739,18 @@
         {
           "command": "mdRunbook.library.uploadToken",
           "group": "4_library@3"
+        },
+        {
+          "command": "mdRunbook.deriveRunbook",
+          "group": "5_base@1"
+        },
+        {
+          "command": "mdRunbook.compareWithBase",
+          "group": "5_base@2"
+        },
+        {
+          "command": "mdRunbook.updateFromBase",
+          "group": "5_base@3"
         }
       ],
       "mdRunbook.toolbar.help": [

@@ -220,6 +220,9 @@ Each has its own page with examples and settings:
   VS Code (CI, servers, scheduled checks) and writes the outputs into the file. It also makes
   HTML, PDF and JUnit reports and a GitHub job summary. Risky commands need `--yes`; secrets come
   from environment variables and are redacted.
+- **[A runbook derived from a base](docs/features/derive.md):** `md-runbook derive` makes a
+  project's own copy of a standard runbook that keeps the link. `md-runbook base` says what the
+  project changed and what the base changed since, and `--update` pulls the base's changes.
 - **[Checking runbooks](docs/features/lint.md):** problems such as unknown cell options or
   `${out:NAME}` without a capture are underlined while you edit. `md-runbook lint` checks files
   in CI.

@@ -216,6 +216,7 @@ kube-context-mode: pin # check (default) | pin: cells run on their kube-context 
 git-bash-path-conversion: off # on (default) | off: Git Bash on Windows leaves /opt/x-style arguments alone
 manual-steps: continue # pause (default) | continue: Run All waits at an unticked checklist item, or runs on
 prose: strict        # on (default: prose notes are info) | strict: they are warnings | off: no prose checks
+base: ../standards/upgrade.runbook.md # the runbook this one was derived from, relative to this file (compared with, never run)
 report-runs: https://reports.example.net/runs # a summary of every run goes here (asked once per address)
 report-runs-required: true # the run starts only once reporting is agreed to (signed runbooks only, see below); separated: also a gate in separated mode must report it
 report-runs-signed: true   # the summary must be signed with your SSH key (signed runbooks only)
@@ -270,6 +271,12 @@ field. A trailing `One of: a, b, c` in the comment (any case) lists the values a
 - The linter warns when a default is not one of its choices.
 - A value that is not one of them is refused wherever it comes from: a link, a call, the
   default or `--param`.
+
+`base:` names the runbook this one was [derived from](features/derive.md):
+
+- `md-runbook base` and lint compare the two.
+- The base is never read when the runbook runs.
+- The comment `<!-- md-runbook:base-parts … -->` at the end of the file is its record of the base.
 
 `report-runs:` names where VS Code, the app and the command line send a
 [run summary](features/run-reports.md) at the end of each run. The summary has which runbook,
