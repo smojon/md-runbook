@@ -27,7 +27,7 @@ RUN npx expo export --platform web
 
 # nginx's stable line, 1.30.7 (2026-11-18: the try_files with alias fix, CVE-2026-125283).
 # From 1.30.7 on, the unprivileged image is nginx/nginx-unprivileged; nginxinc/ stopped at 1.30.6.
-FROM nginx/nginx-unprivileged:1.30.7-alpine@sha256:0c53a1f2890c3526bfd201440f0fd3970e5b78f80630f58284aad0d34b5ec7bd
+FROM nginx/nginx-unprivileged:1.30.8-alpine@sha256:00dd7b9d89a7683b2681184cbaa9535aa98d93d3a138ddd9ad323a16f000e35c
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY apps/web/library.conf /etc/nginx/md-runbook-library.conf
 # Run by nginx's entrypoint before nginx starts: /config.json from MD_RUNBOOK_PUBLIC_URL and
