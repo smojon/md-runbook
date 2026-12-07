@@ -46,6 +46,10 @@ function listChanges(list: readonly BaseChange[], out: Out): void {
 /** The lines `md-runbook base` prints for one file. */
 export function printBaseStatus(file: string, base: string, s: BaseStatus, out: Out): void {
   out(`${file}: derived from ${base}`);
+  const v = s.version;
+  if (v?.recorded !== undefined || v?.now !== undefined) {
+    out(`  signed base: ${v.recorded ?? 'not signed then'}${v.now === v.recorded ? '' : `, now ${v.now ?? 'not signed'}`}`);
+  }
   if (s.unrecorded) out('  no record of the base yet: every difference counts as yours (--update writes the record)');
   out(`  yours: ${formatBaseChanges(s.mine)}`);
   listChanges(s.mine, out);

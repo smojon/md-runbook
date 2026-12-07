@@ -13,7 +13,7 @@
  * block and task-list ticks are no part of the comparison. Platform-neutral.
  */
 
-import { uncheckTaskBoxes } from './callCopy';
+import { signedAs, uncheckTaskBoxes } from './callCopy';
 import { isCallLanguage } from './call';
 import { parseCellOptions, rewriteInfoTokens } from './cellOptions';
 import { locateCodeCells } from './locate';
@@ -29,7 +29,13 @@ import { withoutSignature } from './signing';
 /** The front matter key that names the base. */
 export const BASE_KEY = 'base';
 
+/** The front matter key that records the base's signed name and version (`ops/upgrade version 3`), as its file gave them. */
+export const BASE_VERSION_KEY = 'base-version';
+
 const BASE_KEY_RE = /^base[ \t]*:/i;
+const BASE_VERSION_RE = /^base-version[ \t]*:/i;
+/** The lines md-runbook writes: no part of the comparison. */
+const OWN_KEYS_RE = /^base(?:-version)?[ \t]*:/i;
 const PARTS_COMMENT_RE = /^[ \t]*<!--[ \t]*md-runbook:base-parts\b([0-9a-f\s]*)-->[ \t]*(?:\r?\n)?/gm;
 /** Hashes per line of the comment. */
 const PARTS_PER_LINE = 12;
@@ -71,6 +77,12 @@ export interface BaseStatus {
   conflicts: BaseConflict[];
   /** The file has no record of the base's parts yet: every difference counts as changed here. */
   unrecorded: boolean;
+  /**
+   * A signed base's name and version (`ops/upgrade version 3`), as the files give them (only a
+   * verification proves who signed): `recorded` when this file was derived or last updated,
+   * `now` in the base today.
+   */
+  version?: { recorded?: string; now?: string };
 }
 
 export interface BaseUpdate {
@@ -86,8 +98,17 @@ export interface BaseUpdate {
 
 /** The base a runbook names in its front matter (`base: ../standards/upgrade.runbook.md`), as written. */
 export function baseOf(text: string): string | undefined {
+  return frontMatterValue(text, BASE_KEY_RE);
+}
+
+/** The base's signed name and version when this file was derived or last updated (`ops/upgrade version 3`). */
+export function recordedBaseVersion(text: string): string | undefined {
+  return frontMatterValue(text, BASE_VERSION_RE);
+}
+
+function frontMatterValue(text: string, key: RegExp): string | undefined {
   for (const line of frontMatterLines(text) ?? []) {
-    if (!BASE_KEY_RE.test(line)) continue;
+    if (!key.test(line)) continue;
     let v = line.slice(line.indexOf(':') + 1).trim();
     const quoted = /^(["'])(.*)\1\s*(?:#.*)?$/.exec(v);
     if (quoted) v = quoted[2]!;
@@ -173,7 +194,7 @@ export function baseParts(text: string, keepOutputs = true): BasePart[] {
   const close = frontMatterCloseLine(lines.map((l) => l.text));
   for (let i = 1; i < close; i++) {
     const t = lines[i]!.text;
-    if (BLANK_RE.test(t) || BASE_KEY_RE.test(t)) continue;
+    if (BLANK_RE.test(t) || OWN_KEYS_RE.test(t)) continue;
     parts.push({ kind: 'front', hash: hashOf('front', t.trimEnd()), label: short(t.trim()), raw: t });
   }
   const rest = lines.slice(close + 1).map((l) => l.text + l.eol).join('');
@@ -313,7 +334,10 @@ export function updateFromBase(derivedText: string, baseText: string, conflicts?
   const old = recorded ?? theirHashes;
   const myHashes = mine.map((p) => p.hash);
 
-  const status: BaseStatus = { mine: [], base: [], conflicts: [], unrecorded: recorded === undefined };
+  const was = recordedBaseVersion(derivedText);
+  const now = signedAs(baseText);
+  const version = was !== undefined || now !== undefined ? { version: { ...(was !== undefined ? { recorded: was } : {}), ...(now !== undefined ? { now } : {}) } } : {};
+  const status: BaseStatus = { mine: [], base: [], conflicts: [], unrecorded: recorded === undefined, ...version };
   const merged: BasePart[] = [];
   const inMine = new Map(lcs(old, myHashes));
   const inBase = new Map(lcs(old, theirHashes));
@@ -368,11 +392,11 @@ export function updateFromBase(derivedText: string, baseText: string, conflicts?
 
   if (status.conflicts.length > 0 && conflicts === undefined) return { status, signatureRemoved: false };
 
-  const upToDate = status.base.length === 0 && status.conflicts.length === 0 && recorded !== undefined && sameHashes(recorded, theirHashes);
+  const upToDate = status.base.length === 0 && status.conflicts.length === 0 && recorded !== undefined && sameHashes(recorded, theirHashes) && was === now;
   if (upToDate) return { status, text: derivedText, signatureRemoved: false };
 
   const unsigned = withoutSignature(derivedText);
-  const text = render(merged, baseOf(derivedText), theirHashes, eol, derivedText.startsWith('﻿'));
+  const text = render(merged, baseOf(derivedText), now, theirHashes, eol, derivedText.startsWith('﻿'));
   return { status, text, signatureRemoved: unsigned !== derivedText };
 }
 
@@ -390,7 +414,7 @@ function endsWithBlankLine(s: string): boolean {
   return /(?:\r\n|\n|\r)[ \t]*(?:\r\n|\n|\r)$/.test(s);
 }
 
-function render(parts: readonly BasePart[], base: string | undefined, record: readonly string[], eol: string, bom: boolean): string {
+function render(parts: readonly BasePart[], base: string | undefined, version: string | undefined, record: readonly string[], eol: string, bom: boolean): string {
   const front = parts.filter((p) => p.kind === 'front').map((p) => p.raw);
   let body = '';
   for (const p of parts) {
@@ -404,7 +428,7 @@ function render(parts: readonly BasePart[], base: string | undefined, record: re
   }
   if (body !== '' && !/(?:\r\n|\n|\r)$/.test(body)) body += eol;
   let text = (front.length > 0 ? ['---', ...front, '---'].join(eol) + eol : '') + body;
-  if (base !== undefined) text = withFrontMatterValues(text, { [BASE_KEY]: base });
+  if (base !== undefined) text = withFrontMatterValues(text, { [BASE_KEY]: base, ...(version !== undefined ? { [BASE_VERSION_KEY]: version } : {}) });
   if (!endsWithBlankLine(text) && text !== '') text += eol;
   return (bom ? '﻿' : '') + text + recordComment(record, eol);
 }
@@ -417,7 +441,7 @@ function render(parts: readonly BasePart[], base: string | undefined, record: re
 export function deriveFrom(baseText: string, basePath: string): string {
   const eol = /\r\n/.test(baseText) ? '\r\n' : '\n';
   const parts = baseParts(rebaseCalls(baseText, folderOf(basePath)), false);
-  return render(parts, basePath, parts.map((p) => p.hash), eol, baseText.startsWith('﻿'));
+  return render(parts, basePath, signedAs(baseText), parts.map((p) => p.hash), eol, baseText.startsWith('﻿'));
 }
 
 /** `2 steps changed, 1 added, 3 text changes`: the changes of one side, counted. Empty: `nothing`. */

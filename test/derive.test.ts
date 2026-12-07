@@ -7,7 +7,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import { baseOf, baseParts, baseStatus, deriveFrom, formatBaseChanges, isBehindBase, recordedParts, updateFromBase } from '@md-runbook/core/derive';
+import { baseOf, baseParts, baseStatus, deriveFrom, formatBaseChanges, isBehindBase, recordedBaseVersion, recordedParts, updateFromBase } from '@md-runbook/core/derive';
+import { buildManifest, formatManifest, readSignature, withSignature } from '@md-runbook/core/signing';
 import { BASE_BEHIND, BASE_MISSING, lintRunbook } from '@md-runbook/core/lint';
 import { v1FrontMatterProblems } from '@md-runbook/core/frontMatterRun';
 import { baseCommand, deriveCommand } from '../src/cli/base';
@@ -189,6 +190,43 @@ describe('updateFromBase: pull the base, keep the project', () => {
   });
 });
 
+describe('a signed base: its name and version are recorded', () => {
+  const PLAIN = '# Restart\n\n```bash name="Restart"\nsystemctl restart web\n```\n';
+  const signed = (text: string, version: number): string => {
+    const m = buildManifest(text, { name: 'ops/restart', version, scopes: [], patterns: {} });
+    assert.ok('manifest' in m, JSON.stringify(m));
+    return withSignature(text, { signer: 'ops@example.net', signed: '2026-12-07', manifest: formatManifest(m.manifest), signature: 'U1NIU0lHAAAAAQ' + 'A'.repeat(150) });
+  };
+
+  it('derive records it, drops the signature, and the comparison says when it moved', () => {
+    const d = deriveFrom(signed(PLAIN, 3), 'restart.runbook.md');
+    assert.equal(recordedBaseVersion(d), 'ops/restart version 3');
+    assert.equal(readSignature(d), undefined);
+    assert.deepEqual(baseStatus(d, signed(PLAIN, 3)).version, { recorded: 'ops/restart version 3', now: 'ops/restart version 3' });
+
+    const next = signed(PLAIN.replace('restart web', 'restart web.service'), 4);
+    const s = baseStatus(d, next);
+    assert.deepEqual(s.version, { recorded: 'ops/restart version 3', now: 'ops/restart version 4' });
+    assert.equal(isBehindBase(s), true);
+    const u = updateFromBase(d, next).text!;
+    assert.equal(recordedBaseVersion(u), 'ops/restart version 4');
+    assert.ok(u.includes('restart web.service'));
+    assert.deepEqual(baseStatus(u, next).mine, [], 'base-version: is no change of the project');
+  });
+
+  it('a version signed again with the same parts renews the record only', () => {
+    const d = deriveFrom(signed(PLAIN, 3), 'restart.runbook.md');
+    const r = updateFromBase(d, signed(PLAIN, 4));
+    assert.deepEqual([r.status.base, r.status.mine], [[], []]);
+    assert.equal(recordedBaseVersion(r.text!), 'ops/restart version 4');
+  });
+
+  it('an unsigned base records no version', () => {
+    assert.equal(recordedBaseVersion(deriveFrom(PLAIN, 'restart.runbook.md')), undefined);
+    assert.equal(baseStatus(deriveFrom(PLAIN, 'restart.runbook.md'), PLAIN).version, undefined);
+  });
+});
+
 describe('lint and signing', () => {
   it('notes a base that changed, warns about one that is not there', () => {
     const d = derived();
@@ -202,7 +240,7 @@ describe('lint and signing', () => {
   });
 
   it('base: changes nothing about a run, so a version 1 signature still stands', () => {
-    assert.deepEqual(v1FrontMatterProblems('---\nbase: ../b.md\n---\n'), []);
+    assert.deepEqual(v1FrontMatterProblems('---\nbase: ../b.md\nbase-version: ops/restart version 3\n---\n'), []);
   });
 });
 

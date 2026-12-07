@@ -34,6 +34,16 @@ The new file is the base without its outputs and signature. Two things keep the 
 
   A Markdown viewer doesn't show it. Leave it as it is: `md-runbook base --update` renews it.
 
+A signed base also records its signed name and version:
+
+```yaml
+base-version: ops/upgrade version 3
+```
+
+`md-runbook base` then says when the base has a newer version:
+`signed base: ops/upgrade version 3, now ops/upgrade version 5`. The name and version are as the
+files give them: `md-runbook verify` on the base proves who signed it.
+
 Paths, when the new file is in another folder than the base:
 
 - A [runbook call](calls.md)'s `src=` is rewritten, so it still names the base's own runbook.

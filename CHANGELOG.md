@@ -11,6 +11,8 @@ What's new:
     code 1 when the base moved: a check for CI.
   - `md-runbook base FILE --update` pulls the base's changes and keeps the project's. A part
     changed on both sides is a conflict: `--conflicts mine` or `--conflicts base` settles it.
+  - A signed base's name and version are recorded (`base-version:`), and the comparison says
+    when the base has a newer version.
   - VS Code, Share ▾: **New Runbook from This Base…**, **Compare with Base**, **Update from Base**.
   - Lint notes a base that changed, and warns about a `base:` that names no file.
   - Nothing updates by itself, and the base is never read when the runbook runs.

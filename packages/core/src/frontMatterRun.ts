@@ -14,10 +14,10 @@ import { frontMatterLines, parseFrontMatter } from './secrets';
  * Keys that only label the runbook or its record and never change what runs, where, with which
  * values, or where results go: a title, description, tags, author or owner; the incident and its
  * severity; `evidence:` (more is recorded); a drill and its `rto:` (the report says so); `prose:`
- * (lint only); `base:` (the runbook this one was derived from: only compared with, never run).
+ * (lint only); `base:` and `base-version:` (the runbook this one was derived from: only compared with, never run).
  * `params:` is allowed too, while no parameter has a default or choices.
  */
-export const V1_HARMLESS_KEYS: readonly string[] = ['title', 'description', 'tags', 'author', 'owner', 'incident', 'severity', 'evidence', 'drill', 'rto', 'prose', 'base'];
+export const V1_HARMLESS_KEYS: readonly string[] = ['title', 'description', 'tags', 'author', 'owner', 'incident', 'severity', 'evidence', 'drill', 'rto', 'prose', 'base', 'base-version'];
 
 /**
  * What the front matter has that a version 1 signature doesn't cover, as `env:`, `practice:`, …

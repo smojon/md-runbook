@@ -90,7 +90,7 @@ export function isCopyNameOf(copyName: string, targetName: string, ignoreCase = 
 }
 
 /** `name version N` of a signed runbook, or undefined (unsigned, or a malformed block). */
-function signedAs(text: string): string | undefined {
+export function signedAs(text: string): string | undefined {
   const sig = readSignature(text);
   if (!sig) return undefined;
   try {

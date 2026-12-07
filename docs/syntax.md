@@ -276,6 +276,7 @@ field. A trailing `One of: a, b, c` in the comment (any case) lists the values a
 
 - `md-runbook base` and lint compare the two.
 - The base is never read when the runbook runs.
+- `base-version:` is written next to it for a signed base: its signed name and version.
 - The comment `<!-- md-runbook:base-parts … -->` at the end of the file is its record of the base.
 
 `report-runs:` names where VS Code, the app and the command line send a
