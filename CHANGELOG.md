@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.44.0
 
 What's new:
 - **A runbook derived from a base** ([docs](docs/features/derive.md)): a project's own copy of a
