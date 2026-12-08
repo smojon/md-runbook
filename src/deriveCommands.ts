@@ -40,6 +40,14 @@ export function statusLines(s: BaseStatus): string[] {
 const TRUSTED_SIGNERS = 'Trusted Signers…';
 const SIGNED_ONLY = '• A base in a library counts only when a signer you trust signed it.';
 let storage = '';
+/** For tests: where the next New Runbook from This Base… saves, instead of asking. */
+let nextTarget: vscode.Uri | undefined;
+
+async function saveTarget(options: vscode.SaveDialogOptions): Promise<vscode.Uri | undefined> {
+  const preset = nextTarget;
+  nextTarget = undefined;
+  return preset ?? vscode.window.showSaveDialog(options);
+}
 
 /**
  * The signers that count for a base at `url`: yours, then the keys trusted from the library the
@@ -136,7 +144,7 @@ async function libraryBase(tree: LibraryTree | undefined, arg: unknown): Promise
 
 async function deriveFromLibrary(from: LibraryBase): Promise<void> {
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
-  const target = await vscode.window.showSaveDialog({
+  const target = await saveTarget({
     title: 'New Runbook from This Base',
     ...(folder ? { defaultUri: vscode.Uri.joinPath(folder, from.fileName) } : {}),
     filters: { Markdown: ['md'] },
@@ -154,7 +162,7 @@ async function deriveRunbook(tree: LibraryTree | undefined, arg?: unknown): Prom
   const base = targetUri(arg);
   if (!base) return;
   await saveIfOpen(base);
-  const target = await vscode.window.showSaveDialog({
+  const target = await saveTarget({
     title: 'New Runbook from This Base',
     defaultUri: vscode.Uri.joinPath(base, '..', path.posix.basename(base.path)),
     filters: { Markdown: ['md'] },
@@ -213,8 +221,9 @@ async function updateFromBaseCommand(arg?: unknown): Promise<void> {
   void vscode.window.showInformationMessage(`md-runbook: updated from the base (${pulled}).${r.signatureRemoved ? ' Its signature was removed: sign it again.' : ''}`);
 }
 
-export function registerDerive(context: vscode.ExtensionContext, library?: LibraryTree): void {
+export function registerDerive(context: vscode.ExtensionContext, library?: LibraryTree, testMode = false): void {
   storage = context.globalStorageUri.fsPath;
+  if (testMode) context.subscriptions.push(vscode.commands.registerCommand('mdRunbook._test.deriveTo', (file: string) => void (nextTarget = vscode.Uri.file(file))));
   context.subscriptions.push(
     vscode.commands.registerCommand(DERIVE_RUNBOOK, (arg?: unknown) => deriveRunbook(library, arg)),
     vscode.commands.registerCommand(COMPARE_WITH_BASE, compareWithBase),
