@@ -1,5 +1,8 @@
 /**
  * `md-runbook derive <base.md> <new.md>`: a new runbook derived from a base (core/derive.ts).
+ * The base is a file, or the https address of a runbook in a team library (../baseSource.ts):
+ * that one is read only when a signer of `--allowed-signers FILE` signed it. Exit code 2 also
+ * when a base's address gave no text.
  * `md-runbook base <file.md>`: how a derived runbook stands against its base; `--update` pulls
  * the base's changes. Exit code 0 when up to date (or updated), 1 when the base has changes the
  * file has not pulled (or the update has conflicts to settle), 2 for a usage error.
@@ -8,9 +11,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { BaseChange, BaseStatus, baseOf, deriveFrom, formatBaseChanges, isBaseAddress, isBehindBase, updateFromBase } from '@md-runbook/core/derive';
+import { runbookSignerCheck } from '@md-runbook/core/node';
+import { BaseRead, TrustedSigner, baseAddress, baseAddressProblem, checkBaseText, readBaseAddress } from '../baseSource';
+import { CANT_CHECK, ReadFetch } from '../libraryRead';
+import { cliSignersFile } from './allowedSignersFile';
 
-export const DERIVE_USAGE = `Usage: md-runbook derive <base.md> <new.md> [--force]
+export const DERIVE_USAGE = `Usage: md-runbook derive <base.md|ADDRESS> <new.md> [--force] [--allowed-signers FILE]
        md-runbook base <file.md>... [--update] [--conflicts mine|base] [--base FILE]
+                       [--allowed-signers FILE]
 
 derive writes <new.md>: the base without its outputs and signature. Its front matter names the
 base (base: PATH, relative to the new file), and a comment at its end records the base's parts.
@@ -26,6 +34,15 @@ Exit code 1 when the base has changes the file has not pulled: a check for CI.
   --conflicts mine     With --update: in a conflict, keep the file's part
   --conflicts base     With --update: in a conflict, take the base's part
   --base FILE          Compare with FILE instead of the base the front matter names (one file)
+
+A base in a team library is named by its https address, e.g.
+https://runbooks.example.net/runbooks/ops/upgrade.md. It is read only when it is signed:
+  --allowed-signers FILE
+                       The signers you trust (OpenSSH allowed_signers). The base must be signed
+                       as a whole by one of them, unchanged since, not expired, named as its
+                       file, and not of a lower version than the one last pulled. Needed for an
+                       address. With it, a base that is a file is checked the same way.
+Exit code 2 when the address gave no text (the network, the server).
 `;
 
 type Out = (line: string) => void;
@@ -61,33 +78,72 @@ export function printBaseStatus(file: string, base: string, s: BaseStatus, out: 
   }
 }
 
-export function deriveCommand(argv: readonly string[], out: Out = stdout): number {
+/** The signers of `--allowed-signers FILE`, as ssh-keygen reads its filtered copy. */
+const trustedBy =
+  (file: string): TrustedSigner =>
+  async (text) => {
+    const got = await runbookSignerCheck(text, cliSignersFile(file));
+    return got.cantCheck ? CANT_CHECK : got.signer;
+  };
+
+const isFile = (p: string): boolean => fs.existsSync(p) && fs.statSync(p).isFile();
+
+/** Say why a base was not read; the exit code (2: no text came, 1: refused). */
+function refused(subject: string, base: string, r: Extract<BaseRead, { ok: false }>, out: Out): number {
+  out(`${subject}: error: its base ${base} ${r.kind === 'unreachable' ? 'could not be read' : 'is refused'}: ${r.why}`);
+  return r.kind === 'unreachable' ? 2 : 1;
+}
+
+export async function deriveCommand(argv: readonly string[], out: Out = stdout, fetchFn?: ReadFetch): Promise<number> {
   if (argv.includes('-h') || argv.includes('--help')) {
     out(DERIVE_USAGE);
     return 0;
   }
-  const files = argv.filter((a) => !a.startsWith('-'));
-  const unknown = argv.find((a) => a.startsWith('-') && a !== '--force');
-  if (unknown) return usage(`unknown option ${unknown}`);
+  const files: string[] = [];
+  let force = false;
+  let signers: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === '--force') force = true;
+    else if (a === '--allowed-signers') {
+      signers = argv[++i];
+      if (signers === undefined) return usage('--allowed-signers needs a file');
+    } else if (a.startsWith('-')) return usage(`unknown option ${a}`);
+    else files.push(a);
+  }
   if (files.length !== 2) return usage('derive needs the base and the new file');
   const [base, target] = files as [string, string];
-  if (!fs.existsSync(base) || !fs.statSync(base).isFile()) {
+  if (signers !== undefined && !isFile(signers)) return usage(`--allowed-signers ${signers}: no such file`);
+  const address = isBaseAddress(base);
+  if (address) {
+    const bad = baseAddressProblem(base);
+    if (bad) return usage(`${base}: ${bad}`);
+    if (signers === undefined) return usage('a base at an address is read only when signed: add --allowed-signers FILE');
+  } else if (!isFile(base)) {
     out(`${base}: error: no such file`);
     return 1;
   }
-  if (fs.existsSync(target) && !argv.includes('--force')) {
+  if (fs.existsSync(target) && !force) {
     out(`${target}: error: the file exists (--force writes over it)`);
     return 1;
   }
-  const rel = path.relative(path.dirname(path.resolve(target)), path.resolve(base)).split(path.sep).join('/');
+  const rel = address ? baseAddress(base) : path.relative(path.dirname(path.resolve(target)), path.resolve(base)).split(path.sep).join('/');
   if (rel === '') return usage('the new file is the base');
+  let text: string;
+  let signedBy = '';
+  if (signers !== undefined) {
+    const r = address ? await readBaseAddress(rel, undefined, trustedBy(signers), fetchFn) : await checkBaseText(undefined, fs.readFileSync(base, 'utf8'), undefined, trustedBy(signers));
+    if (!r.ok) return refused(target, rel, r, out);
+    text = r.text;
+    signedBy = ` (${r.name} version ${r.version}, signed by ${r.signer})`;
+  } else text = fs.readFileSync(base, 'utf8');
   fs.mkdirSync(path.dirname(path.resolve(target)), { recursive: true });
-  fs.writeFileSync(target, deriveFrom(fs.readFileSync(base, 'utf8'), rel));
-  out(`✓ ${target}: derived from ${rel}`);
+  fs.writeFileSync(target, deriveFrom(text, rel));
+  out(`✓ ${target}: derived from ${rel}${signedBy}`);
   return 0;
 }
 
-export function baseCommand(argv: readonly string[], out: Out = stdout): number {
+export async function baseCommand(argv: readonly string[], out: Out = stdout, fetchFn?: ReadFetch): Promise<number> {
   if (argv.includes('-h') || argv.includes('--help')) {
     out(DERIVE_USAGE);
     return 0;
@@ -96,6 +152,7 @@ export function baseCommand(argv: readonly string[], out: Out = stdout): number 
   let update = false;
   let conflicts: 'mine' | 'base' | undefined;
   let baseFile: string | undefined;
+  let signers: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '--update') update = true;
@@ -106,14 +163,19 @@ export function baseCommand(argv: readonly string[], out: Out = stdout): number 
     } else if (a === '--base') {
       baseFile = argv[++i];
       if (baseFile === undefined) return usage('--base needs a value');
+    } else if (a === '--allowed-signers') {
+      signers = argv[++i];
+      if (signers === undefined) return usage('--allowed-signers needs a file');
     } else if (a.startsWith('-')) return usage(`unknown option ${a}`);
     else files.push(a);
   }
   if (files.length === 0) return usage('missing the runbook file(s)');
   if (baseFile !== undefined && files.length > 1) return usage('--base goes with one file');
   if (conflicts !== undefined && !update) return usage('--conflicts goes with --update');
+  if (signers !== undefined && !isFile(signers)) return usage(`--allowed-signers ${signers}: no such file`);
 
   let failed = false;
+  let unreachable = false;
   for (const file of files) {
     if (!fs.existsSync(file)) {
       out(`${file}: error: no such file`);
@@ -127,19 +189,37 @@ export function baseCommand(argv: readonly string[], out: Out = stdout): number 
       failed = true;
       continue;
     }
-    if (baseFile === undefined && isBaseAddress(named!)) {
-      out(`${file}: error: its base is a web address (${named}): download it and pass --base FILE`);
-      failed = true;
-      continue;
+    const address = baseFile === undefined && isBaseAddress(named!);
+    if (address) {
+      const bad = baseAddressProblem(named!);
+      if (bad !== undefined || signers === undefined) {
+        out(`${file}: error: its base ${named} ${bad !== undefined ? `is not usable: ${bad}` : 'is at an address, read only when signed: add --allowed-signers FILE'}`);
+        failed = true;
+        continue;
+      }
     }
-    const basePath = baseFile ?? path.resolve(path.dirname(path.resolve(file)), named!);
-    if (!fs.existsSync(basePath) || !fs.statSync(basePath).isFile()) {
+    const basePath = address ? undefined : (baseFile ?? path.resolve(path.dirname(path.resolve(file)), named!));
+    if (basePath !== undefined && !isFile(basePath)) {
       out(`${file}: error: its base ${named ?? baseFile} is not there`);
       failed = true;
       continue;
     }
-    const r = updateFromBase(text, fs.readFileSync(basePath, 'utf8'), update ? conflicts : undefined);
+    let baseText: string;
+    let signedBy: string | undefined;
+    if (signers !== undefined) {
+      const trusted = trustedBy(signers);
+      const got = basePath === undefined ? await readBaseAddress(baseAddress(named!), text, trusted, fetchFn) : await checkBaseText(undefined, fs.readFileSync(basePath, 'utf8'), text, trusted);
+      if (!got.ok) {
+        if (refused(file, named ?? baseFile!, got, out) === 2) unreachable = true;
+        failed = true;
+        continue;
+      }
+      baseText = got.text;
+      signedBy = got.signer;
+    } else baseText = fs.readFileSync(basePath!, 'utf8');
+    const r = updateFromBase(text, baseText, update ? conflicts : undefined);
     printBaseStatus(file, named ?? baseFile!, r.status, out);
+    if (signedBy !== undefined) out(`  base signed by ${signedBy}: verified`);
     if (!update) {
       if (isBehindBase(r.status)) {
         out(`✗ behind its base: md-runbook base ${file} --update`);
@@ -156,5 +236,5 @@ export function baseCommand(argv: readonly string[], out: Out = stdout): number 
       out(`✓ updated${r.signatureRemoved ? ' (its signature was removed: sign it again)' : ''}`);
     }
   }
-  return failed ? 1 : 0;
+  return unreachable ? 2 : failed ? 1 : 0;
 }

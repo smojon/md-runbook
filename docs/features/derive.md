@@ -121,6 +121,51 @@ again.
 Nothing updates by itself. A change of the base reaches a project only when the project pulls
 it and reviews the result.
 
+## A base in a team library
+
+In production, keep the base where the team's signed runbooks are: the
+[team library](../app.md#team-runbooks). The base is then named by its address:
+
+```yaml
+---
+base: https://runbooks.example.net/runbooks/ops/upgrade.md
+base-version: ops/upgrade version 3
+---
+```
+
+```sh
+md-runbook derive https://runbooks.example.net/runbooks/ops/upgrade.md acme/upgrade.runbook.md \
+  --allowed-signers allowed_signers
+md-runbook base acme/upgrade.runbook.md --allowed-signers allowed_signers
+md-runbook base acme/upgrade.runbook.md --allowed-signers allowed_signers --update
+```
+
+`--allowed-signers` names the signers you trust, as for `md-runbook verify`. A base at an
+address is read only when all of this holds:
+
+- the whole runbook is signed by one of these signers;
+- it is unchanged since signing, and the signature is not expired;
+- its signed name fits its file (`ops/upgrade` for `…/ops/upgrade.md`);
+- its version is not lower than the recorded `base-version:`.
+
+Otherwise the base is refused with the reason, and nothing is compared or written. No option
+turns the check off.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | up to date, or updated |
+| 1 | behind its base, conflicts to settle, or the base is refused |
+| 2 | the address gave no text (the network, the server), or a usage error |
+
+Good to know:
+
+- The library serves one version of a runbook: the latest. The recorded `base-version:` says
+  which version the project last pulled.
+- With `--allowed-signers`, a base that is a file is checked the same way, except for its name.
+- Lint reads no address: it reports a changed base only for a base that is a file.
+- A base in a library should call no runbook by a relative `src=`: the derived file can't
+  reach it.
+
 ## In VS Code
 
 The three actions are in the runbook toolbar's **Share** list:
@@ -132,6 +177,15 @@ The three actions are in the runbook toolbar's **Share** list:
 | **Update from Base** | Pulls the base's changes. A conflict asks: **Keep Mine** or **Take the Base's**. |
 
 A base that changed shows as a note on the `base:` line, with the other lint problems.
+
+With a base in a team library:
+
+- **New Runbook from This Base…** is also in the menu of a runbook in the **Library** view. It
+  takes a verified runbook only.
+- **Compare with Base** and **Update from Base** read the base from its address.
+- The signers that count are yours (**Trusted Signers…**), then the keys you trust from that
+  library.
+- A base that is refused shows the reason, and nothing changes.
 
 The md-runbook app runs a derived runbook like any other. It doesn't compare or update yet.
 
@@ -157,5 +211,7 @@ Lint (the editor's problem markers and `md-runbook lint`) reads the base a runbo
 
 - A runbook that holds only its differences and reads the base when it runs. The file would not
   be the whole procedure. A change of the base would change what a project runs, unseen.
-- A base at a web address: `md-runbook base FILE --base DOWNLOADED.md` compares with a file you
-  downloaded.
+- A base at an address that is not signed. `md-runbook base FILE --base DOWNLOADED.md` compares
+  with a file you downloaded.
+- A range of versions (`>= 3`), or a base pinned to an old version: the library serves the
+  latest only.

@@ -176,6 +176,20 @@ describe('updateFromBase: pull the base, keep the project', () => {
     assert.ok(theirs.includes('--atomic') && !theirs.includes('-f values-acme.yaml'));
   });
 
+  it('two steps in a row, one changed on each side, are no conflict', () => {
+    const base = '# Upgrade\n\n```bash name="Deploy"\nhelm upgrade web ./chart\n```\n\n```bash name="Verify"\nkubectl rollout status deploy/web\n```\n';
+    const mine = deriveFrom(base, 'base.md').replace('./chart', './chart -f acme.yaml');
+    const r = updateFromBase(mine, base.replace('deploy/web', 'deploy/web2'));
+    assert.deepEqual(r.status.conflicts, []);
+    assert.deepEqual(r.status.mine, [{ kind: 'step', what: 'changed', label: 'Deploy' }]);
+    assert.deepEqual(r.status.base, [{ kind: 'step', what: 'changed', label: 'Verify' }]);
+    assert.ok(r.text!.includes('-f acme.yaml') && r.text!.includes('deploy/web2'));
+    // Both changed in the base, one of them here too: only that one is a conflict.
+    const both = updateFromBase(mine, base.replace('deploy/web', 'deploy/web2').replace('./chart', './chart --atomic'));
+    assert.deepEqual(both.status.conflicts, [{ mine: ['Deploy'], base: ['Deploy'] }]);
+    assert.deepEqual(both.status.base, [{ kind: 'step', what: 'changed', label: 'Verify' }]);
+  });
+
   it('a step the project removed stays removed', () => {
     const d = derived().replace(/```bash name="Verify"[\s\S]*?```\n/, '');
     const r = updateFromBase(d, BASE.replace('kubectl get nodes', 'kubectl get nodes -o wide'));
@@ -245,7 +259,7 @@ describe('lint and signing', () => {
 });
 
 describe('md-runbook derive / base', () => {
-  it('derives, reports and updates', () => {
+  it('derives, reports and updates', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdrb-derive-'));
     try {
       fs.mkdirSync(path.join(dir, 'standards'));
@@ -254,24 +268,24 @@ describe('md-runbook derive / base', () => {
       fs.writeFileSync(base, BASE);
       const lines: string[] = [];
       const out = (l: string): void => void lines.push(l);
-      assert.equal(deriveCommand([base, mine], out), 0);
+      assert.equal(await deriveCommand([base, mine], out), 0);
       assert.equal(baseOf(fs.readFileSync(mine, 'utf8')), '../standards/upgrade.runbook.md');
-      assert.equal(deriveCommand([base, mine], out), 1, 'the file exists');
-      assert.equal(baseCommand([mine], out), 0);
+      assert.equal(await deriveCommand([base, mine], out), 1, 'the file exists');
+      assert.equal(await baseCommand([mine], out), 0);
 
       fs.writeFileSync(mine, fs.readFileSync(mine, 'utf8').replace('helm upgrade web ./chart', 'helm upgrade web ./chart -f acme.yaml'));
       fs.writeFileSync(base, BASE.replace('deploy/web', 'deploy/web2'));
       lines.length = 0;
-      assert.equal(baseCommand([mine], out), 1, 'behind its base');
+      assert.equal(await baseCommand([mine], out), 1, 'behind its base');
       assert.ok(lines.includes('  yours: 1 step changed'));
       assert.ok(lines.includes('    ~ Deploy'));
       assert.ok(lines.includes('  base:  1 step changed'));
       assert.ok(lines.includes('    ~ Verify'));
 
-      assert.equal(baseCommand([mine, '--update'], out), 0);
+      assert.equal(await baseCommand([mine, '--update'], out), 0);
       const t = fs.readFileSync(mine, 'utf8');
       assert.ok(t.includes('deploy/web2') && t.includes('-f acme.yaml'));
-      assert.equal(baseCommand([mine], out), 0);
+      assert.equal(await baseCommand([mine], out), 0);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

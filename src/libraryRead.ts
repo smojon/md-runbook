@@ -73,13 +73,14 @@ const originOf = (url: string): string | undefined => {
   }
 };
 
-interface Got {
+export interface Got {
   status: number;
   text?: string;
   error?: string;
 }
 
-async function getText(fetchFn: ReadFetch, url: string): Promise<Got> {
+/** One text from a library's server: at most 5 MB, a redirect only on the same server. */
+export async function getText(fetchFn: ReadFetch, url: string): Promise<Got> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
   try {
@@ -198,10 +199,11 @@ export type Verdict =
  * signatures (trustedRunbookSigner: your allowed_signers, then the keys trusted from this library,
  * src/libraryTrust.ts), undefined when none did (or none is set),
  * CANT_CHECK when ssh-keygen could not be started;
+ * `path` undefined: a file of your own, whose name is not checked against a path;
  * `seen` the highest version of this path under this name verified before (a lower one now is a
  * downgrade, as the app and the gate's version floors refuse).
  */
-export function libraryVerdict(path: string, text: string, trusted: string | typeof CANT_CHECK | undefined, seen: number | undefined, today = new Date().toISOString().slice(0, 10)): Verdict {
+export function libraryVerdict(path: string | undefined, text: string, trusted: string | typeof CANT_CHECK | undefined, seen: number | undefined, today = new Date().toISOString().slice(0, 10)): Verdict {
   const block = readSignature(text);
   if (!block) return /md-runbook:signature v1/.test(text) ? { kind: 'damaged' } : { kind: 'unsigned' };
   const s = signedStatus(text);
@@ -210,7 +212,7 @@ export function libraryVerdict(path: string, text: string, trusted: string | typ
   if (s.version !== 2) return { kind: 'partial', name, version };
   if (!wholeRunbookSigned(s)) return { kind: 'changed', name, version };
   if (s.manifest.expires && s.manifest.expires < today) return { kind: 'expired', name, version, expires: s.manifest.expires };
-  if (!nameFitsPath(name, path)) return { kind: 'other-name', name, version };
+  if (path !== undefined && !nameFitsPath(name, path)) return { kind: 'other-name', name, version };
   if (trusted === CANT_CHECK) return { kind: 'cant-check', name, version, signers: signerNames(block) };
   if (!trusted) return { kind: 'untrusted', name, version, signers: signerNames(block) };
   if (seen !== undefined && version < seen) return { kind: 'older', name, version, seen };

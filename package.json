@@ -1814,6 +1814,11 @@
           "group": "1_open@1"
         },
         {
+          "command": "mdRunbook.deriveRunbook",
+          "when": "view == mdRunbook.library && viewItem == libraryRunbook",
+          "group": "1_open@2"
+        },
+        {
           "command": "mdRunbook.library.remove",
           "when": "view == mdRunbook.library && viewItem == libraryRunbook",
           "group": "2_remove@1"

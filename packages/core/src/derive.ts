@@ -369,6 +369,10 @@ export function updateFromBase(derivedText: string, baseText: string, conflicts?
       status.base.push(...changes(kept, n));
       status.mine.push(...changes([], added));
       merged.push(...(first ? [...n, ...added] : [...added, ...n]));
+    } else if (o.length > 1 && l.length === o.length && n.length === o.length) {
+      // As many parts on each side as before: neither added nor removed one, so they pair up
+      // in order. Two steps in a row, one changed here and one in the base, are no conflict.
+      for (let i = 0; i < o.length; i++) settle([o[i]!], [l[i]!], [n[i]!]);
     } else {
       status.conflicts.push({ mine: l.map((p) => p.label), base: n.map((p) => p.label) });
       merged.push(...(conflicts === 'base' ? n : l));

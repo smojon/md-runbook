@@ -167,9 +167,10 @@ export function activate(context: vscode.ExtensionContext): MarkdownPreview {
   registerToolbarButtons(context);
   registerLint(context);
   registerSigning(context);
-  registerDerive(context);
   registerLibraryPublish(context);
-  registerTrustedSigners(context, registerLibraryView(context, isTestMode(context)));
+  const library = registerLibraryView(context, isTestMode(context));
+  registerDerive(context, library);
+  registerTrustedSigners(context, library);
   registerOpenInApp(context);
   registerLinkHandler(context, secrets, isTestMode(context));
   registerMakeQr(context);

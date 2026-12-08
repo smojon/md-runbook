@@ -276,6 +276,8 @@ field. A trailing `One of: a, b, c` in the comment (any case) lists the values a
 
 - `md-runbook base` and lint compare the two.
 - The base is never read when the runbook runs.
+- A base is a path relative to this file, or the https address of a signed runbook in a
+  [team library](features/derive.md#a-base-in-a-team-library).
 - `base-version:` is written next to it for a signed base: its signed name and version.
 - The comment `<!-- md-runbook:base-parts … -->` at the end of the file is its record of the base.
 

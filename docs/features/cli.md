@@ -172,6 +172,8 @@ See [A runbook derived from a base](derive.md):
 - `md-runbook derive BASE NEW` makes a project's own copy of a base runbook that keeps the link.
 - `md-runbook base FILE` says what each side changed since. It exits with 1 when the base moved.
 - `md-runbook base FILE --update` pulls the base's changes and keeps the project's.
+- A base in a team library is named by its address. Add `--allowed-signers FILE`: it is read
+  only when one of these signers signed it.
 
 ## Checking without running
 

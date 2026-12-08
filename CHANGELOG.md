@@ -14,6 +14,10 @@ What's new:
   - A signed base's name and version are recorded (`base-version:`), and the comparison says
     when the base has a newer version.
   - VS Code, Share ▾: **New Runbook from This Base…**, **Compare with Base**, **Update from Base**.
+  - **A base in a team library:** `base:` may be the https address of a library's runbook. It
+    is read only when a signer you trust signed it (`--allowed-signers FILE`; in VS Code, your
+    trusted signers). A lower version than the one last pulled is refused.
+  - VS Code, Library view: **New Runbook from This Base…** on a verified runbook.
   - Lint notes a base that changed, and warns about a `base:` that names no file.
   - Nothing updates by itself, and the base is never read when the runbook runs.
 
