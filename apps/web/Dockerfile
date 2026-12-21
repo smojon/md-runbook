@@ -16,7 +16,7 @@
 
 # The export is JavaScript, the same for every platform: built once, on the build machine's own.
 # Node 22.23.5 (2026-11-11, a security release).
-FROM --platform=$BUILDPLATFORM node:22.23.5-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS build
+FROM --platform=$BUILDPLATFORM node:22.23.5-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
 WORKDIR /src/apps/mobile
 COPY apps/mobile/package.json apps/mobile/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -27,7 +27,7 @@ RUN npx expo export --platform web
 
 # nginx's stable line, 1.30.7 (2026-11-18: the try_files with alias fix, CVE-2026-125283).
 # From 1.30.7 on, the unprivileged image is nginx/nginx-unprivileged; nginxinc/ stopped at 1.30.6.
-FROM nginx/nginx-unprivileged:1.30.7-alpine@sha256:0c53a1f2890c3526bfd201440f0fd3970e5b78f80630f58284aad0d34b5ec7bd
+FROM nginx/nginx-unprivileged:1.30.8-alpine@sha256:6d0c064fead7c19190cfaefb10a39281936be40cf2420da36596c74b4ebd82fd
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY apps/web/library.conf /etc/nginx/md-runbook-library.conf
 # Run by nginx's entrypoint before nginx starts: /config.json from MD_RUNBOOK_PUBLIC_URL and
